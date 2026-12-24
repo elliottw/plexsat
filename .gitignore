@@ -4,3 +4,6 @@ build/
 *.a
 .DS_Store
 *.env
+
+# Built artifacts, including the bundled rsync (see tools/build-rsync.sh)
+.build/
