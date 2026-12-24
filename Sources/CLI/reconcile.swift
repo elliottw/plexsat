@@ -62,14 +62,14 @@ enum ReconcileCommand {
             let before = await journal.pendingCount
             print("journal: \(before) pending before")
 
-            let report = try await reconciler.reconcile(journal: journal)
+            let report = try await reconciler.reconcile(journal: journal, dryRun: dry)
             print("")
             print("  local items:     \(report.localItems)")
             print("  canonical items: \(report.canonicalItems)")
             print("  matched:         \(report.matched)")
             print("  unmatched:       \(report.unmatched)")
-            print("  queued upward:   \(report.queuedUp)")
-            print("  applied locally: \(report.appliedDown)")
+            print("  \(dry ? "would queue up:  " : "queued upward:   ")\(report.queuedUp)")
+            print("  \(dry ? "would apply here:" : "applied locally: ")\(report.appliedDown)")
 
             let queued = await journal.pending
             if !queued.isEmpty {

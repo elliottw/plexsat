@@ -114,7 +114,12 @@ public struct Reconciler: Sendable {
 
     /// Compare both libraries, apply what the satellite owes itself, and queue
     /// what the canonical server is owed.
-    public func reconcile(journal: Journal) async throws -> ReconcileReport {
+    ///
+    /// `dryRun` must suppress *both* directions. Suppressing only the journal
+    /// would still write the downward half to the local server, which is how
+    /// the first version of this quietly applied 330 changes while reporting
+    /// itself as a dry run.
+    public func reconcile(journal: Journal, dryRun: Bool = false) async throws -> ReconcileReport {
         var report = ReconcileReport()
 
         let canonicalItems = try await allItems(of: canonical)
@@ -137,12 +142,15 @@ public struct Reconciler: Sendable {
             case .up:
                 guard let key = Self.matchKey(for: item, roots: localRoots) else { continue }
                 for change in Self.changes(from: item.state, to: counterpart.state) {
+                    guard !dryRun else { report.queuedUp += 1; continue }
                     let entry = JournalEntry(key: key, title: item.title, change: change)
                     if try await journal.append(entry) { report.queuedUp += 1 }
                 }
             case .down:
                 for change in Self.changes(from: counterpart.state, to: item.state) {
-                    try await apply(change, to: item.ratingKey, using: local)
+                    if !dryRun {
+                        try await apply(change, to: item.ratingKey, using: local)
+                    }
                     report.appliedDown += 1
                 }
             case .none:
