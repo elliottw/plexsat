@@ -1,0 +1,86 @@
+import Foundation
+
+/// A flattened reading of Plex's `<MediaContainer>`.
+///
+/// Plex nests `Video`/`Track` > `Media` > `Part`, and a single item can carry
+/// several Parts (multiple files, or multiple versions of one file). We keep
+/// every path, because matching an unmatched item needs any one of them to
+/// line up with the other server.
+public struct MediaContainerParser {
+    public struct RawItem {
+        var attributes: [String: String] = [:]
+        var files: [String] = []
+    }
+
+    public var directories: [[String: String]] = []
+    public var rawItems: [RawItem] = []
+
+    public static func parse(_ data: Data) -> MediaContainerParser {
+        let delegate = Delegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        var out = MediaContainerParser()
+        out.directories = delegate.directories
+        out.rawItems = delegate.items
+        return out
+    }
+
+    /// Turn the raw attribute bags into `Item`s, dropping anything with no
+    /// identity we could match on.
+    public func items(defaultSectionKey: String) -> [Item] {
+        rawItems.compactMap { raw in
+            guard let ratingKey = raw.attributes["ratingKey"] else { return nil }
+            let guid = raw.attributes["guid"]
+            // An item with neither a guid nor a file cannot be matched to the
+            // other server at all, so it is not worth carrying.
+            guard guid != nil || !raw.files.isEmpty else { return nil }
+            return Item(
+                ratingKey: ratingKey,
+                guid: guid,
+                title: raw.attributes["title"] ?? "(untitled)",
+                sectionKey: raw.attributes["librarySectionID"] ?? defaultSectionKey,
+                duration: raw.attributes["duration"].flatMap(Int.init),
+                files: raw.files,
+                state: WatchState(
+                    viewCount: raw.attributes["viewCount"].flatMap(Int.init) ?? 0,
+                    viewOffset: raw.attributes["viewOffset"].flatMap(Int.init),
+                    lastViewedAt: raw.attributes["lastViewedAt"].flatMap(Int.init),
+                    userRating: raw.attributes["userRating"].flatMap(Double.init)
+                )
+            )
+        }
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        var directories: [[String: String]] = []
+        var items: [RawItem] = []
+        private var current: RawItem?
+
+        func parser(_ parser: XMLParser, didStartElement element: String,
+                    namespaceURI: String?, qualifiedName: String?,
+                    attributes: [String: String] = [:]) {
+            switch element {
+            case "Directory":
+                directories.append(attributes)
+            case "Video", "Track", "Episode", "Movie":
+                current = RawItem(attributes: attributes)
+            case "Part":
+                if let file = attributes["file"] { current?.files.append(file) }
+            default:
+                break
+            }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement element: String,
+                    namespaceURI: String?, qualifiedName: String?) {
+            switch element {
+            case "Video", "Track", "Episode", "Movie":
+                if let item = current { items.append(item) }
+                current = nil
+            default:
+                break
+            }
+        }
+    }
+}
