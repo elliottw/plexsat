@@ -36,4 +36,11 @@ env -u DEVELOPER_DIR -u SDKROOT "$TOOLCHAIN/swiftc" \
   -o "$BUILD/plexsat-probe" \
   Sources/CLI/main.swift
 
-echo "built: $BUILD/plexsat-probe"
+echo "==> plexsat-tests"
+env -u DEVELOPER_DIR -u SDKROOT "$TOOLCHAIN/swiftc" \
+  -sdk "$SDK" -target "$TARGET" \
+  -I "$BUILD" -L "$BUILD" -lCore \
+  -o "$BUILD/plexsat-tests" \
+  Sources/Tests/main.swift
+
+echo "built: $BUILD/plexsat-probe, $BUILD/plexsat-tests"
