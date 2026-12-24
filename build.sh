@@ -43,4 +43,53 @@ env -u DEVELOPER_DIR -u SDKROOT "$TOOLCHAIN/swiftc" \
   -o "$BUILD/plexsat-tests" \
   Sources/Tests/main.swift
 
-echo "built: $BUILD/plexsat-probe, $BUILD/plexsat-tests"
+# ---------------------------------------------------------------- app bundle
+
+APP="$BUILD/plexsat.app"
+VERSION="0.1.0"
+
+echo "==> plexsat.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
+
+env -u DEVELOPER_DIR -u SDKROOT "$TOOLCHAIN/swiftc" \
+  -sdk "$SDK" -target "$TARGET" \
+  -I "$BUILD" -L "$BUILD" -lCore \
+  -parse-as-library \
+  -o "$APP/Contents/MacOS/plexsat" \
+  Sources/App/*.swift
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>plexsat</string>
+  <key>CFBundleIdentifier</key><string>io.plexsat.app</string>
+  <key>CFBundleName</key><string>plexsat</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <!-- Menu bar only: no Dock icon, no main window. -->
+  <key>LSUIElement</key><true/>
+  <key>NSHumanReadableCopyright</key><string></string>
+</dict>
+</plist>
+PLIST
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+# The bundled rsync. Built separately because it is slow and changes rarely;
+# tools/build-rsync.sh produces it and refuses to emit one that is not
+# portable.
+RSYNC_BIN=".build/rsync/rsync-universal"
+if [ -x "$RSYNC_BIN" ]; then
+  cp "$RSYNC_BIN" "$APP/Contents/Helpers/rsync"
+  chmod 755 "$APP/Contents/Helpers/rsync"
+  echo "    bundled rsync: $("$APP/Contents/Helpers/rsync" --version | head -1)"
+else
+  echo "    WARNING: no rsync at $RSYNC_BIN -- run tools/build-rsync.sh." >&2
+  echo "    The app will build, but file transfer will refuse to start." >&2
+fi
+
+echo "built: $BUILD/plexsat-probe, $BUILD/plexsat-tests, $APP"

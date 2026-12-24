@@ -1,0 +1,143 @@
+import Foundation
+import Security
+
+/// Everything plexsat needs to know, minus the token.
+public struct Config: Codable, Sendable, Equatable {
+    /// The canonical server, e.g. the seedbox's Plex.
+    public var canonicalBaseURL: URL?
+    /// The satellite. Plex Media Server on this machine.
+    public var localBaseURL: URL
+    /// Library root as the *canonical* server sees it.
+    public var canonicalRoot: String
+    /// Library root as *this* machine sees it.
+    public var localRoot: String
+    /// Where rsync pulls from, when file sync is plexsat's job.
+    public var remote: RemoteSpec?
+    /// Section titles to ignore on both sides.
+    public var excludedSections: [String]
+    /// rsync exclude patterns.
+    public var excludedPaths: [String]
+    public var syncIntervalMinutes: Int
+
+    /// Whether plexsat moves the files itself.
+    ///
+    /// Off by default, because something else may already be doing it and two
+    /// movers fighting over one tree is worse than either alone. plexsat is
+    /// useful with this off: the watch-state bridge is the part nothing else
+    /// does.
+    public var managesFiles: Bool
+
+    public static let `default` = Config(
+        canonicalBaseURL: nil,
+        localBaseURL: URL(string: "http://127.0.0.1:32400")!,
+        canonicalRoot: "",
+        localRoot: "",
+        remote: nil,
+        excludedSections: [],
+        excludedPaths: [".plexsat-partial", ".stfolder", ".stversions", "@eaDir"],
+        syncIntervalMinutes: 15,
+        managesFiles: false
+    )
+
+    public init(canonicalBaseURL: URL?, localBaseURL: URL, canonicalRoot: String,
+                localRoot: String, remote: RemoteSpec?, excludedSections: [String],
+                excludedPaths: [String], syncIntervalMinutes: Int, managesFiles: Bool) {
+        self.canonicalBaseURL = canonicalBaseURL
+        self.localBaseURL = localBaseURL
+        self.canonicalRoot = canonicalRoot
+        self.localRoot = localRoot
+        self.remote = remote
+        self.excludedSections = excludedSections
+        self.excludedPaths = excludedPaths
+        self.syncIntervalMinutes = syncIntervalMinutes
+        self.managesFiles = managesFiles
+    }
+
+    /// What still has to be filled in before plexsat can do anything.
+    public var missingRequirements: [String] {
+        var missing: [String] = []
+        if canonicalBaseURL == nil { missing.append("the canonical server's address") }
+        if canonicalRoot.isEmpty { missing.append("the canonical library folder") }
+        if localRoot.isEmpty { missing.append("the local library folder") }
+        if managesFiles && remote == nil { missing.append("the seedbox to pull from") }
+        return missing
+    }
+}
+
+/// Reads and writes the config file.
+public enum ConfigStore {
+    public static var directory: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("plexsat", isDirectory: true)
+    }
+
+    public static var configURL: URL { directory.appendingPathComponent("config.json") }
+    public static var journalURL: URL { directory.appendingPathComponent("journal.json") }
+
+    public static func load() -> Config {
+        guard let data = try? Data(contentsOf: configURL),
+              let config = try? JSONDecoder().decode(Config.self, from: data)
+        else { return .default }
+        return config
+    }
+
+    public static func save(_ config: Config) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let tmp = configURL.appendingPathExtension("tmp")
+        try encoder.encode(config).write(to: tmp, options: .atomic)
+        _ = try FileManager.default.replaceItemAt(configURL, withItemAt: tmp)
+    }
+}
+
+/// The Plex token, kept in the Keychain.
+///
+/// A Plex token is a bearer credential for the whole account, so it does not
+/// belong in a plist next to the settings. It is also why plexsat talks to
+/// Plex directly rather than through any proxy: Plex only accepts the token as
+/// a query parameter, where anything logging URLs would capture it.
+public enum TokenStore {
+    private static let service = "io.plexsat.token"
+
+    public enum Which: String {
+        case canonical, local
+    }
+
+    public static func set(_ token: String, for which: Which) throws {
+        let account = which.rawValue
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(base as CFDictionary)
+        guard !token.isEmpty else { return }
+
+        var add = base
+        add[kSecValueData as String] = Data(token.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: "could not store the \(account) token in the Keychain"
+            ])
+        }
+    }
+
+    public static func get(_ which: Which) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: which.rawValue,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data, let token = String(data: data, encoding: .utf8),
+              !token.isEmpty
+        else { return nil }
+        return token
+    }
+}

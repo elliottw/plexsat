@@ -1,57 +1,81 @@
 # plexsat
 
-A satellite Plex server for your own machine: your seedbox stays canonical,
-your laptop holds a local copy for speed and for when the internet is down,
-and watch state moves between them — including resume position travelling
-back *up* to the canonical server.
+A satellite Plex server for your laptop. The canonical server stays canonical;
+this keeps a local copy of the library and makes sure what you watch here gets
+back there.
 
-## Why not Trakt
+Two reasons it exists: playing from local disk is faster than streaming, and a
+local copy still works when the internet does not.
 
-Trakt's hard problem is *matching*: deciding that your file is that movie.
-plexsat does not have that problem, because both servers hold the same files.
-It matches on Plex's cross-server `guid` where one exists, and on the media
-path relative to the library root where one does not. That second key is why
-home videos and other unmatched media work here and do not work with
-Trakt-based tools.
+## What it does
 
-## Status
+- **Bridges watch state.** Reads the Plex server running on this machine and
+  the canonical one, and brings them into line. Progress, watched state and
+  ratings, both directions.
+- **Survives an offline canonical server.** Anything owed upward is written to
+  a journal on disk before it is attempted, and sent when the server is
+  reachable again. Watching with the internet down is a supported case, not an
+  error.
+- **Matches media Plex itself cannot identify.** Items are paired by Plex's
+  `guid` where it exists, and by library-relative path where it does not —
+  which is how home videos work here and do not in Trakt-style tools.
+- **Optionally moves the files**, with its own bundled rsync.
 
-Working and verified against a real server:
+## Design notes
 
-- `PlexClient` — sections, items with watch state, the in-progress set, and
-  the write endpoints for progress, watched/unwatched and rating.
-- `MediaContainerParser` — Plex's XML, including multi-Part items.
-- `ItemIndex` — guid-then-path matching across two servers.
-- `build.sh` — builds with `swiftc` directly.
+**`ratingKey` is never used across servers.** It is server-local. The journal
+names items by `guid` or relative path and resolves the canonical server's own
+ratingKey at the moment it sends.
 
-Not built yet: the reconciliation journal, the rsync file transfer, the
-menu-bar UI.
+**Last-writer-wins on `lastViewedAt`.** It is the only clock either server
+exposes for watch state. Coarse — it only moves when something is viewed — but
+consistent across servers and needing no state of ours to interpret.
+
+**Unwatching is never propagated.** Plex gives "never watched" and
+"deliberately marked unwatched" the same representation, so acting on it would
+silently reset state that was merely absent. A rare action is not worth that
+risk.
+
+**File sync is one-directional and off by default.** Nothing plexsat does can
+alter the canonical library — a mistake costs a re-download, never the
+library. It is off by default because something else may already be moving the
+files, and two movers fighting over one tree is worse than either alone.
+
+**The sync refuses to run on a missing or empty library root.** An unmounted
+external drive presents as an empty directory at the same path; without that
+check a sync would read 3 TB of absent media as "not downloaded yet".
 
 ## Building
 
-```
-./build.sh
-```
-
-This calls `swiftc` directly rather than using `swift build` or `xcodebuild`.
-Both of those are broken on this machine — they load `CoreDevice.framework`,
-which references `_XPCTypeBool`, a symbol the installed `Mercury.framework`
-does not export, so they die before compiling anything. The compiler itself is
-fine. If Xcode is repaired this can become a normal `Package.swift` build.
-
-## Trying the read-only probe
-
-```
-PLEXSAT_URL=https://<server>:32400 \
-PLEXSAT_TOKEN=<token> \
-PLEXSAT_EXCLUDE="YouTube Channels" \
-  ./build/plexsat-probe
+```sh
+./tools/build-rsync.sh   # once; slow, and rarely needs redoing
+./build.sh               # core, CLI probe, tests, and plexsat.app
+./build/plexsat-tests    # 49 checks
 ```
 
-Reads only. Nothing in the probe writes state.
+`build.sh` calls `swiftc` directly rather than using `swift build` or
+`xcodebuild`. Both are broken on this machine: they load
+`CoreDevice.framework`, which references a symbol `Mercury.framework` does not
+export, and die before compiling anything. The compiler itself is fine. If
+Xcode is ever repaired this can become a normal `Package.swift`.
 
-## Note on rsync
+`tools/build-rsync.sh` carries three more macOS workarounds, documented in the
+script — the worst being that Homebrew's gawk 5.4.0 has a broken `gsub()` that
+silently generates empty headers.
 
-macOS ships `openrsync`, which lacks `--info=progress2` and
-`--append-verify`. plexsat will need to ship its own GNU rsync rather than
-rely on the system one.
+## Status
+
+Working: the Plex client, cross-server matching, the journal, the reconciler,
+the rsync engine, and the menu bar app.
+
+Not done: deciding how deletions should travel (see below), and signing and
+notarising the bundle for distribution.
+
+### The open question: deletions
+
+plexsat's file sync is one-directional by design, so **deleting a file here
+does not delete it on the canonical server**. If deletions should propagate
+upward, that needs either a bidirectional mover (Syncthing does this well) or
+an explicit, guarded delete step here — guarded because an unmounted drive
+looks exactly like "everything was deleted", and acting on that
+unconditionally would destroy the canonical library.
