@@ -76,12 +76,22 @@ public struct PlexClient: Sendable {
 
     /// Every item in a section, with its watch state and file paths.
     ///
-    /// For show sections this asks for `type=4` (episodes) rather than series,
-    /// because watch state lives on the episode and series-level counts are
-    /// derived. Movie sections are listed as-is.
+    /// The `type` filter matters: a section listed without one returns its
+    /// top-level containers, which carry no file and so cannot be matched
+    /// across servers at all.
+    ///
+    /// - show sections return series; watch state lives on the episode
+    ///   (`type=4`), and series-level counts are derived from it.
+    /// - artist sections return artists; state lives on the track
+    ///   (`type=10`). Without this an audiobook's position never syncs.
+    /// - movie sections already list the playable item.
     public func items(inSection section: Section) async throws -> [Item] {
         var query: [String: String] = [:]
-        if section.kind == .show { query["type"] = "4" }
+        switch section.kind {
+        case .show:   query["type"] = "4"   // episodes
+        case .artist: query["type"] = "10"  // tracks
+        case .movie, .photo: break
+        }
         let data = try await get("library/sections/\(section.key)/all", query)
         return MediaContainerParser.parse(data).items(defaultSectionKey: section.key)
     }

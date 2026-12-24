@@ -8,6 +8,14 @@ func env(_ key: String) -> String? {
     ProcessInfo.processInfo.environment[key].flatMap { $0.isEmpty ? nil : $0 }
 }
 
+// `reconcile` runs the real bridge from the app's own config and Keychain
+// entries. Everything else falls through to the read-only probe below, which
+// is driven by environment variables and needs no configuration.
+if CommandLine.arguments.contains("reconcile") {
+    let status = await ReconcileCommand.run(dry: CommandLine.arguments.contains("--dry"))
+    exit(status)
+}
+
 guard let base = env("PLEXSAT_URL"), let token = env("PLEXSAT_TOKEN"),
       let baseURL = URL(string: base) else {
     FileHandle.standardError.write(Data("set PLEXSAT_URL and PLEXSAT_TOKEN\n".utf8))
