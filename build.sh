@@ -92,4 +92,27 @@ else
   echo "    The app will build, but file transfer will refuse to start." >&2
 fi
 
+# Sign the bundle, rsync included (--deep covers nested code).
+#
+# This is not about Gatekeeper -- a self-signed certificate does not satisfy
+# it. It is about the Keychain. An ACL pins to the designated requirement, and
+# an ad-hoc signature's requirement is the binary's own hash, so every rebuild
+# looks like a different program and macOS re-prompts for token access. Signing
+# with a certificate makes the requirement
+#     identifier "io.plexsat.app" and certificate leaf = H"..."
+# which is stable across rebuilds.
+#
+# Shipping to anyone else needs a Developer ID and notarisation instead.
+SIGN_ID="${PLEXSAT_SIGN_ID:-plexsat dev}"
+if /usr/bin/security find-certificate -c "$SIGN_ID" >/dev/null 2>&1; then
+  /usr/bin/codesign --force --deep -s "$SIGN_ID" "$APP" 2>&1 | sed 's/^/    /'
+  echo "    signed with: $SIGN_ID"
+  /usr/bin/codesign --verify --strict "$APP" || {
+    echo "    WARNING: the signature does not verify" >&2; }
+else
+  echo "    not signed: no certificate named '$SIGN_ID'." >&2
+  echo "    The app works, but macOS will ask for Keychain access after each build." >&2
+  echo "    Make one in Keychain Access > Certificate Assistant (Code Signing, self-signed)." >&2
+fi
+
 echo "built: $BUILD/plexsat-probe, $BUILD/plexsat-tests, $APP"
