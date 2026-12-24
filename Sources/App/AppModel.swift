@@ -171,12 +171,20 @@ final class AppModel {
     private func startTicker() {
         ticker?.cancel()
         ticker = Task { [weak self] in
+            // Sync once at startup before settling into the interval. Launched
+            // as a login item, sleeping first would leave the satellite stale
+            // for a full interval after exactly the event -- a login or a
+            // reboot -- that makes catching up most useful.
+            //
+            // The short initial delay is for that same case: both Plex
+            // servers may still be coming up, and a first pass that fails
+            // only shows an error and waits for the next tick.
+            try? await Task.sleep(for: .seconds(30))
             while !Task.isCancelled {
                 guard let self else { return }
+                self.reconcileNow()
                 let minutes = max(1, self.config.syncIntervalMinutes)
                 try? await Task.sleep(for: .seconds(minutes * 60))
-                guard !Task.isCancelled else { return }
-                self.reconcileNow()
             }
         }
     }

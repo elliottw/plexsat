@@ -31,6 +31,14 @@ if ! /usr/bin/codesign --verify --strict "$DEST" 2>/dev/null; then
   echo "    macOS will ask for Keychain access on every launch." >&2
 fi
 
+# A Keychain ACL records the trusted application by PATH as well as by
+# designated requirement, so moving the bundle here from build/ makes macOS
+# prompt once even though the signature is unchanged. Answering "Always Allow"
+# records this path and it does not recur, because rebuilds keep the same
+# requirement and the app now stays put.
+echo "    note: macOS may ask once for Keychain access, because the app moved."
+echo "          Choosing \"Always Allow\" records this path for good."
+
 echo "==> writing the login item"
 mkdir -p "$(dirname "$AGENT")"
 cat > "$AGENT" <<PLIST
