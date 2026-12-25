@@ -274,7 +274,8 @@ do {
     // other two escaped. The line is not valid UTF-8 until it is unescaped.
     let dash: [UInt8] = Array("-rw-r--r-- 800 2026/12/25 15:29:29 a ".utf8) + [0xE2]
         + Array("\\#200\\#223 b.mkv".utf8)
-    checkEqual(SyncEngine.parseListLine(bytes: dash), .file(path: "a – b.mkv", size: 800),
+    checkEqual(SyncEngine.parseListLine(bytes: dash),
+               .file(path: "a – b.mkv", size: 800, modified: "2026/12/25 15:29:29"),
                "decodes a character rsync escaped only in part")
     let broken: [UInt8] = Array("-rw-r--r-- 1 2026/12/25 15:29:29 ".utf8) + [0xFF, 0xFE]
     checkEqual(SyncEngine.parseListLine(bytes: broken), .unreadableName,
@@ -354,6 +355,24 @@ do {
     checkEqual(sizes.resume, ["part.mkv"], "a shorter local file is resumed")
     checkEqual(sizes.replace, ["big.mkv"], "a longer local file is replaced")
     checkEqual(sizes.pullBytes, 110, "counts only the bytes still to move")
+}
+
+section("FileSync.choose")
+do {
+    let sizes: [String: Int64] = ["old.mkv": 10, "new.mkv": 10, "mid.mkv": 10, "huge.mkv": 500]
+    let dates = ["old.mkv": "2020/01/01 00:00:00", "mid.mkv": "2026/06/01 00:00:00",
+                 "new.mkv": "2026/12/25 20:00:00", "huge.mkv": "2026/12/25 21:00:00"]
+    checkEqual(FileSync.choose(from: ["old.mkv", "new.mkv", "mid.mkv"], sizes: sizes,
+                               modified: dates, budget: 25),
+               ["new.mkv", "mid.mkv"], "newest first, stopping at the budget")
+    checkEqual(FileSync.choose(from: ["old.mkv", "huge.mkv"], sizes: sizes,
+                               modified: dates, budget: 25),
+               ["huge.mkv"], "one file larger than the budget still goes")
+    checkEqual(FileSync.choose(from: ["old.mkv", "new.mkv", "mid.mkv"], sizes: sizes,
+                               modified: dates, budget: 1000).count, 3,
+               "a generous budget takes everything")
+    checkEqual(FileSync.choose(from: [], sizes: sizes, modified: dates, budget: 25), [],
+               "nothing to fetch is nothing to choose")
 }
 
 section("LocalScanner")

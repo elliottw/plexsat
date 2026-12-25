@@ -77,8 +77,7 @@ silently generates empty headers.
 Working: the Plex client, cross-server matching, the journal, the reconciler,
 the rsync engine, and the menu bar app.
 
-Not done: signing and notarising the bundle for distribution, and emptying
-`.plexsat-trash` (see below).
+Not done: signing and notarising the bundle for distribution.
 
 ## How deletions work
 
@@ -95,7 +94,7 @@ present on both sides at the same size. That is the missing base state.
 | on canonical, missing here | deleted here → remove from canonical | never arrived → fetch |
 | here, missing on canonical | deleted there → remove here | yours alone → never touched |
 
-With "Mirror deletions" on, each pass applies that table, behind five guards.
+With "Mirror deletions" on, each pass applies that table, behind four guards.
 Their order matters more than any one of them:
 
 1. **Right drive.** The library folder must be on the pinned volume — checked
@@ -108,9 +107,11 @@ Their order matters more than any one of them:
 4. **Tripwire.** More deletions than the limit (20 by default) are held and
    shown in the menu for a person to confirm or undo. Held files are not
    re-fetched in the meantime.
-5. **Trash, not delete.** Both sides move files into a dated folder,
-   `.plexsat-trash/YYYYMMDD-HHMMSS/`, keeping their paths. Undoing a deletion
-   is moving the file back.
+
+A mirrored deletion erases the file, as deleting in Plex does, so the space is
+freed at once. "Keep removed files in .plexsat-trash" moves it to
+`.plexsat-trash/YYYYMMDD-HHMMSS/` instead, paths intact, where undoing a
+deletion is moving the file back; that folder is never emptied for you.
 
 Two cases are deliberately *not* treated as deletions: a file replaced on the
 canonical server since you deleted it here (a quality upgrade is new content
@@ -119,13 +120,24 @@ it was synced (it is yours now, and is left alone).
 
 Limits worth knowing:
 
-- **The trash is never emptied.** Removing a file frees no space on either
-  side until you delete the dated folder yourself. Automating an `rm -rf` on
-  the canonical server is the one thing this design refuses to do.
 - **Change detection is by size.** A file replaced by another of exactly the
   same length is not noticed.
 - **Plex is not told.** A trashed file shows as unavailable on that server
   until its next library scan.
 
+## Libraries that are never finished
+
+A satellite on a home line may always be behind a server that downloads all
+day. Two things follow from taking that as the normal state:
+
+- **Files and watch state run independently.** What you watched tonight
+  reaches the canonical server on the usual schedule even while a transfer
+  that will take days is under way.
+- **A pass is bounded and newest-first.** Each pass fetches the most recently
+  modified files up to a budget (20 GB by default, `passBudgetGB` in the
+  settings file), then looks again. Something that arrived an hour ago is
+  fetched in the next pass, not after the backlog. "Newest" is the file's own
+  date, which is usually but not always when it arrived.
+
 `plexsat-probe files --dry` prints what a pass would do without changing
-anything.
+anything. The app records what it did in `~/Library/Logs/plexsat.log`.

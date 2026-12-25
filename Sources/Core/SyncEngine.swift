@@ -128,6 +128,9 @@ public actor SyncEngine {
 
     public struct Listing: Sendable {
         public var files: [String: Int64] = [:]
+        /// Modification time as rsync prints it, `2026/12/24 10:10:48`. Kept
+        /// as text: it sorts correctly as it is, and is only ever compared.
+        public var modified: [String: String] = [:]
         /// Names that were not valid UTF-8 and so cannot be matched reliably.
         public var unreadableNames = 0
     }
@@ -146,7 +149,9 @@ public actor SyncEngine {
         for line in output.stdout.split(separator: 0x0a) {
             guard line.first == UInt8(ascii: "-") else { continue }
             switch Self.parseListLine(bytes: Array(line)) {
-            case let .file(path, size): listing.files[path] = size
+            case let .file(path, size, modified):
+                listing.files[path] = size
+                listing.modified[path] = modified
             case .unreadableName: listing.unreadableNames += 1
             case .notAFile: break
             }
@@ -155,7 +160,7 @@ public actor SyncEngine {
     }
 
     public enum ListLine: Equatable {
-        case file(path: String, size: Int64)
+        case file(path: String, size: Int64, modified: String)
         /// A regular file whose name is not valid UTF-8 even once unescaped.
         case unreadableName
         case notAFile
@@ -191,11 +196,13 @@ public actor SyncEngine {
         guard let path = String(validatingUTF8: name.map { CChar(bitPattern: $0) } + [0]) else {
             return .unreadableName
         }
-        return .file(path: path, size: size)
+        let modified = String(decoding: date, as: UTF8.self) + " "
+            + String(decoding: bytes[i..<timeEnd], as: UTF8.self)
+        return .file(path: path, size: size, modified: modified)
     }
 
     public static func parseListLine(_ line: String) -> (path: String, size: Int64)? {
-        if case let .file(path, size) = parseListLine(bytes: Array(line.utf8)) {
+        if case let .file(path, size, _) = parseListLine(bytes: Array(line.utf8)) {
             return (path, size)
         }
         return nil
@@ -267,24 +274,32 @@ public actor SyncEngine {
         try check(output, tool: "rsync", tolerating: [24])
     }
 
-    // MARK: - Trash
+    // MARK: - Removing
 
-    /// Move files on the canonical side into a dated folder under
-    /// `.plexsat-trash`. Never deletes: every upward deletion can be undone by
-    /// moving the file back.
-    public func trashRemote(_ paths: [String], stamp: String) async throws {
+    /// Remove files on the canonical side.
+    ///
+    /// With a `trashStamp` they are moved into that dated folder under
+    /// `.plexsat-trash`, paths intact, and can be moved back. Without one they
+    /// are erased, which is what frees the space.
+    public func removeRemote(_ paths: [String], trashStamp: String?) async throws {
         guard !paths.isEmpty else { return }
         for path in paths where !RelativePath.isSafe(path) {
             throw SyncError.unsafePath(path)
         }
         box.reset()
-        // xargs -0 and a plain sh loop: available on Linux, BSD and busybox
-        // alike, and the names never pass through a shell's parser.
-        let script = #"for p do d="$0/$(dirname -- "$p")"; mkdir -p -- "$d" && mv -- "$p" "$d/" || exit 255; done"#
         var root = remote.path
         if root.hasPrefix("~/") { root.removeFirst(2) }
-        let command = "cd -- \(Shell.quote(root)) && xargs -0 sh -c \(Shell.quote(script)) "
-                    + Shell.quote(".plexsat-trash/\(stamp)")
+        // xargs -0 and plain sh: available on Linux, BSD and busybox alike,
+        // and the names never pass through a shell's parser.
+        let action: String
+        if let trashStamp {
+            let script = #"for p do d="$0/$(dirname -- "$p")"; mkdir -p -- "$d" && mv -- "$p" "$d/" || exit 255; done"#
+            action = "xargs -0 sh -c \(Shell.quote(script)) "
+                   + Shell.quote(".plexsat-trash/\(trashStamp)")
+        } else {
+            action = "xargs -0 rm -f --"
+        }
+        let command = "cd -- \(Shell.quote(root)) && \(action)"
         let input = Data((paths.joined(separator: "\0") + "\0").utf8)
 
         let output: Subprocess.Output

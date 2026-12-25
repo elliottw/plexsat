@@ -146,7 +146,9 @@ struct MenuView: View {
                 Button(undo.0, action: undo.1)
             }
             .font(.caption)
-            Text("Either way nothing is erased: removed files go to .plexsat-trash.")
+            Text(model.config.keepsTrash
+                 ? "Removed files go to .plexsat-trash and can be put back."
+                 : "Removed files are erased. There is no undo.")
                 .font(.caption2).foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -191,7 +193,11 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button("Sync watch state now") { model.reconcileNow() }
             if model.config.managesFiles {
-                Button("Sync files now") { model.syncFilesNow() }
+                if model.fileStatus == .idle || model.isFileFailure {
+                    Button("Sync files now") { model.syncFilesNow() }
+                } else {
+                    Button("Stop file sync") { model.stopFiles() }
+                }
             }
             Button("Open Plex") {
                 if let url = URL(string: "\(model.config.localBaseURL.absoluteString)/web") {

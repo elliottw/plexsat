@@ -38,6 +38,15 @@ public struct Config: Codable, Sendable, Equatable {
     /// The most deletions one pass may make without asking.
     public var deletionTripwire: Int
 
+    /// Whether a mirrored deletion moves the file to `.plexsat-trash` instead
+    /// of erasing it. Off by default: erasing is what frees the space, and it
+    /// is what deleting in Plex itself does.
+    public var keepsTrash: Bool
+
+    /// The most one pass fetches, in gigabytes, before looking again for
+    /// newer arrivals.
+    public var passBudgetGB: Int
+
     public static let `default` = Config(
         canonicalBaseURL: nil,
         localBaseURL: URL(string: "http://127.0.0.1:32400")!,
@@ -45,7 +54,8 @@ public struct Config: Codable, Sendable, Equatable {
         localRoot: "",
         remote: nil,
         excludedSections: [],
-        excludedPaths: [".plexsat-partial", ".plexsat-trash", ".stfolder", ".stversions", "@eaDir"],
+        excludedPaths: [".plexsat-partial", ".plexsat-trash", ".stfolder", ".stversions",
+                        ".stignore", ".syncthing.*.tmp", ".bzvol", "@eaDir"],
         syncIntervalMinutes: 15,
         managesFiles: false
     )
@@ -54,7 +64,8 @@ public struct Config: Codable, Sendable, Equatable {
                 localRoot: String, remote: RemoteSpec?, excludedSections: [String],
                 excludedPaths: [String], syncIntervalMinutes: Int, managesFiles: Bool,
                 localVolume: VolumeIdentity? = nil, mirrorsDeletions: Bool = false,
-                deletionTripwire: Int = 20) {
+                deletionTripwire: Int = 20, keepsTrash: Bool = false,
+                passBudgetGB: Int = 20) {
         self.canonicalBaseURL = canonicalBaseURL
         self.localBaseURL = localBaseURL
         self.canonicalRoot = canonicalRoot
@@ -67,6 +78,8 @@ public struct Config: Codable, Sendable, Equatable {
         self.localVolume = localVolume
         self.mirrorsDeletions = mirrorsDeletions
         self.deletionTripwire = deletionTripwire
+        self.keepsTrash = keepsTrash
+        self.passBudgetGB = passBudgetGB
     }
 
     /// Decoded by hand so that a settings file written by an older version,
@@ -90,6 +103,8 @@ public struct Config: Codable, Sendable, Equatable {
         mirrorsDeletions = try c.decodeIfPresent(Bool.self, forKey: .mirrorsDeletions) ?? false
         deletionTripwire = try c.decodeIfPresent(Int.self, forKey: .deletionTripwire)
             ?? d.deletionTripwire
+        keepsTrash = try c.decodeIfPresent(Bool.self, forKey: .keepsTrash) ?? false
+        passBudgetGB = try c.decodeIfPresent(Int.self, forKey: .passBudgetGB) ?? d.passBudgetGB
     }
 
     /// What still has to be filled in before plexsat can do anything.
@@ -113,6 +128,10 @@ public enum ConfigStore {
     public static var configURL: URL { directory.appendingPathComponent("config.json") }
     public static var journalURL: URL { directory.appendingPathComponent("journal.json") }
     public static var manifestURL: URL { directory.appendingPathComponent("manifest.json") }
+    public static var logURL: URL {
+        FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Logs/plexsat.log")
+    }
 
     public static func load() -> Config {
         guard let data = try? Data(contentsOf: configURL),

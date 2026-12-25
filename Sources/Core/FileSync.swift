@@ -11,6 +11,9 @@ public struct FileSyncOutcome: Sendable, Equatable {
     /// Files now known to be present on both sides.
     public var tracked = 0
     public var unreadableNames = 0
+    /// Still to fetch after this pass, because a pass is bounded.
+    public var remainingFiles = 0
+    public var remainingBytes: Int64 = 0
 
     public init() {}
 
@@ -20,6 +23,10 @@ public struct FileSyncOutcome: Sendable, Equatable {
         if trashedOnCanonical > 0 { parts.append("\(trashedOnCanonical) removed from canonical") }
         if trashedLocally > 0 { parts.append("\(trashedLocally) removed here") }
         parts.append("\(tracked) files in step")
+        if remainingFiles > 0 {
+            parts.append("\(remainingFiles) to fetch ("
+                + ByteCountFormatter.string(fromByteCount: remainingBytes, countStyle: .file) + ")")
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -36,9 +43,14 @@ public struct FileSyncOutcome: Sendable, Equatable {
 /// 3. Only files in the manifest can ever be deleted, on either side. A file
 ///    that merely has not arrived yet is not in it.
 /// 4. More deletions than the tripwire allows are held for a person to
-///    confirm, and are not re-fetched in the meantime.
-/// 5. Nothing is destroyed. Both sides move files into a dated
-///    `.plexsat-trash` folder.
+///    confirm, and are not re-fetched in the meantime.///
+/// Removal either erases the file, which frees the space at once, or moves it
+/// to a dated `.plexsat-trash` folder, as configured.
+///
+/// A pass is bounded. A library that is always behind would otherwise spend
+/// days inside one transfer, blind to anything that arrived after it began,
+/// so each pass fetches the newest files up to a byte budget and the next
+/// pass looks again.
 public struct FileSync: Sendable {
     public static let trashFolder = ".plexsat-trash"
     /// plexsat's own folders, and the ones macOS keeps on every volume.
@@ -52,10 +64,13 @@ public struct FileSync: Sendable {
     public let manifestURL: URL
     public let mirrorsDeletions: Bool
     public let tripwire: Int
+    public let keepsTrash: Bool
+    public let passBudget: Int64
     public let excludedNames: Set<String>
 
     public init(rsync: URL, remote: RemoteSpec, localRoot: String, pinned: VolumeIdentity,
                 manifestURL: URL, mirrorsDeletions: Bool, tripwire: Int,
+                keepsTrash: Bool = false, passBudget: Int64 = 20 << 30,
                 excludes: [String]) {
         let all = Array(Set(excludes + Self.internalExcludes)).sorted()
         self.engine = SyncEngine(rsync: rsync, remote: remote, excludes: all)
@@ -64,6 +79,8 @@ public struct FileSync: Sendable {
         self.manifestURL = manifestURL
         self.mirrorsDeletions = mirrorsDeletions
         self.tripwire = max(0, tripwire)
+        self.keepsTrash = keepsTrash
+        self.passBudget = max(1, passBudget)
         self.excludedNames = Set(all)
     }
 
@@ -71,6 +88,7 @@ public struct FileSync: Sendable {
         public let plan: SyncPlan
         public let remote: [String: Int64]
         public let local: [String: Int64]
+        public let modified: [String: String]
         public let manifest: Manifest
         public let unreadableNames: Int
     }
@@ -116,7 +134,7 @@ public struct FileSync: Sendable {
         let plan = SyncPlan.make(manifest: manifest.files, remote: listing.files,
                                  local: local, mirrorsDeletions: mirrorsDeletions)
         return Snapshot(plan: plan, remote: listing.files, local: local,
-                        manifest: manifest, unreadableNames: listing.unreadableNames)
+                        modified: listing.modified, manifest: manifest, unreadableNames: listing.unreadableNames)
     }
 
     private func allowed(_ paths: [String], approved: Set<String>) -> Bool {
@@ -137,19 +155,44 @@ public struct FileSync: Sendable {
         return (attrs?[.size] as? NSNumber)?.int64Value
     }
 
-    private func trashLocal(_ paths: [String], stamp: String) throws -> Int {
-        var moved = 0
+    /// What one pass fetches: the most recently modified files first, until
+    /// the budget is spent. Always at least one file, so a single file larger
+    /// than the budget still gets through.
+    public static func choose(from pull: [String], sizes: [String: Int64],
+                              modified: [String: String], budget: Int64) -> [String] {
+        let newestFirst = pull.sorted {
+            let a = modified[$0] ?? "", b = modified[$1] ?? ""
+            return a == b ? $0 < $1 : a > b
+        }
+        var chosen: [String] = []
+        var spent: Int64 = 0
+        for path in newestFirst {
+            let size = sizes[path] ?? 0
+            if !chosen.isEmpty && spent + size > budget { break }
+            chosen.append(path)
+            spent += size
+        }
+        return chosen
+    }
+
+    private func removeLocal(_ paths: [String], trashStamp: String?) throws -> Int {
+        var removed = 0
         for path in paths {
             guard RelativePath.isSafe(path) else { throw SyncError.unsafePath(path) }
             let source = URL(fileURLWithPath: localRoot + "/" + path)
-            let target = URL(fileURLWithPath: localRoot + "/\(Self.trashFolder)/\(stamp)/" + path)
             guard FileManager.default.fileExists(atPath: source.path) else { continue }
-            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
-                                                    withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: source, to: target)
-            moved += 1
+            if let trashStamp {
+                let target = URL(fileURLWithPath:
+                    localRoot + "/\(Self.trashFolder)/\(trashStamp)/" + path)
+                try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: source, to: target)
+            } else {
+                try FileManager.default.removeItem(at: source)
+            }
+            removed += 1
         }
-        return moved
+        return removed
     }
 
     /// Run a pass. `approvedUp` and `approvedDown` are deletions a person has
@@ -163,7 +206,7 @@ public struct FileSync: Sendable {
         var manifest = snap.manifest
         var outcome = FileSyncOutcome()
         outcome.unreadableNames = snap.unreadableNames
-        let stamp = Self.stamp()
+        let trashStamp = keepsTrash ? Self.stamp() : nil
 
         for path in plan.forget { manifest.files[path] = nil }
 
@@ -178,7 +221,7 @@ public struct FileSync: Sendable {
                 try verifyVolume()
                 // Look once more: anything that has reappeared is not deleted.
                 let gone = plan.deletedLocally.filter { localSize($0) == nil }
-                try await engine.trashRemote(gone, stamp: stamp)
+                try await engine.removeRemote(gone, trashStamp: trashStamp)
                 for path in plan.deletedLocally { manifest.files[path] = nil }
                 outcome.trashedOnCanonical = gone.count
                 try save()
@@ -191,7 +234,8 @@ public struct FileSync: Sendable {
         if !plan.deletedOnCanonical.isEmpty {
             if allowed(plan.deletedOnCanonical, approved: approvedDown) {
                 try verifyVolume()
-                outcome.trashedLocally = try trashLocal(plan.deletedOnCanonical, stamp: stamp)
+                outcome.trashedLocally = try removeLocal(plan.deletedOnCanonical,
+                                                         trashStamp: trashStamp)
                 for path in plan.deletedOnCanonical { manifest.files[path] = nil }
                 try save()
             } else {
@@ -201,10 +245,12 @@ public struct FileSync: Sendable {
 
         // Fetch. plan.pull already leaves out everything deleted here, held or
         // not, so a deletion awaiting a decision does not quietly come back.
+        let chosen = Self.choose(from: plan.pull, sizes: snap.remote,
+                                 modified: snap.modified, budget: passBudget)
         var pullError: Error?
         do {
             try verifyVolume()
-            try await engine.pull(plan.pull, into: localRoot, progress: progress)
+            try await engine.pull(chosen, into: localRoot, progress: progress)
         } catch {
             pullError = error
         }
@@ -213,11 +259,17 @@ public struct FileSync: Sendable {
         // a failed transfer, so the files that did arrive are not forgotten --
         // but only while the drive is still the right one.
         if VolumeProbe.check(path: localRoot, pinned: pinned).isAttached {
-            for path in plan.pull {
+            var arrived = Set<String>()
+            for path in chosen {
                 if let want = snap.remote[path], localSize(path) == want {
                     manifest.files[path] = want
-                    outcome.pulled += 1
+                    arrived.insert(path)
                 }
+            }
+            outcome.pulled = arrived.count
+            for path in plan.pull where !arrived.contains(path) {
+                outcome.remainingFiles += 1
+                outcome.remainingBytes += snap.remote[path] ?? 0
             }
             for (path, size) in snap.remote where snap.local[path] == size {
                 manifest.files[path] = size

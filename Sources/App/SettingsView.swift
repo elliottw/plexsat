@@ -100,15 +100,22 @@ struct SettingsView: View {
                 if model.config.managesFiles {
                     Toggle("Mirror deletions", isOn: $model.config.mirrorsDeletions)
                     Text(model.config.mirrorsDeletions
-                         ? "A file deleted on either side is removed from the other, "
-                         + "into a .plexsat-trash folder rather than erased. Only "
-                         + "files plexsat has seen on both sides count, so a "
+                         ? "A file deleted on either side is removed from the other. "
+                         + "Only files plexsat has seen on both sides count, so a "
                          + "half-finished download is never mistaken for a deletion."
                          : "plexsat only adds files here. Deleting a file here does "
                          + "not delete it on the canonical server, and it will be "
                          + "fetched again.")
                         .font(.caption).foregroundStyle(.secondary)
                     if model.config.mirrorsDeletions {
+                        Toggle("Keep removed files in .plexsat-trash",
+                               isOn: $model.config.keepsTrash)
+                        Text(model.config.keepsTrash
+                             ? "Removed files are moved aside and can be put back. "
+                             + "They take up space until you delete that folder."
+                             : "Removed files are erased, as when deleting in Plex. "
+                             + "Space is freed at once and there is no undo.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Stepper("Ask before removing more than \(model.config.deletionTripwire) files",
                                 value: $model.config.deletionTripwire, in: 0...500, step: 5)
                     }

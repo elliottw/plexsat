@@ -14,6 +14,8 @@ import Core
 ///   PLEXSAT_MANIFEST    where to keep the manifest
 ///   PLEXSAT_MIRROR      1 to mirror deletions
 ///   PLEXSAT_TRIPWIRE    deletions allowed without approval
+///   PLEXSAT_KEEP_TRASH  1 to move removed files aside, 0 to erase them
+///   PLEXSAT_BUDGET_BYTES  most one pass fetches
 enum FilesCommand {
     private static func env(_ key: String) -> String? {
         ProcessInfo.processInfo.environment[key].flatMap { $0.isEmpty ? nil : $0 }
@@ -71,6 +73,9 @@ enum FilesCommand {
                     ?? ConfigStore.manifestURL,
                 mirrorsDeletions: env("PLEXSAT_MIRROR") == "1" || config.mirrorsDeletions,
                 tripwire: env("PLEXSAT_TRIPWIRE").flatMap { Int($0) } ?? config.deletionTripwire,
+                keepsTrash: env("PLEXSAT_KEEP_TRASH").map { $0 == "1" } ?? config.keepsTrash,
+                passBudget: env("PLEXSAT_BUDGET_BYTES").flatMap { Int64($0) }
+                    ?? Int64(max(1, config.passBudgetGB)) << 30,
                 excludes: config.excludedPaths)
         } catch {
             return fail("\(error)")
@@ -114,6 +119,7 @@ enum FilesCommand {
             print("  held (here→canonical): \(outcome.heldUp.count)")
             print("  held (canonical→here): \(outcome.heldDown.count)")
             print("  tracked now:           \(outcome.tracked)")
+            print("  still to fetch:        \(outcome.remainingFiles)")
             return 0
         } catch {
             return fail("\(error)")

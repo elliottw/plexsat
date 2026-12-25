@@ -32,7 +32,40 @@ final class AppModel {
         }
     }
 
-    private(set) var status: Status = .idle
+    enum FileStatus: Equatable {
+        case idle, comparing
+        case pulling(RsyncProgress)
+        case failed(String)
+    }
+
+    enum StateStatus: Equatable {
+        case idle, reconciling
+        case failed(String)
+    }
+
+    /// Files and watch state run independently. A library that is always
+    /// behind can spend days fetching, and what was watched tonight must not
+    /// wait for that to finish.
+    private(set) var fileStatus: FileStatus = .idle
+    private(set) var stateStatus: StateStatus = .idle
+
+    var isFileFailure: Bool {
+        if case .failed = fileStatus { return true }
+        return false
+    }
+
+    /// One line for the menu: whatever most needs saying.
+    var status: Status {
+        let missing = config.missingRequirements
+        if !missing.isEmpty { return .needsSetup(missing) }
+        if case let .failed(message) = fileStatus { return .failed(message) }
+        if case let .failed(message) = stateStatus { return .failed(message) }
+        if case let .pulling(progress) = fileStatus { return .pullingFiles(progress) }
+        if fileStatus == .comparing { return .comparingFiles }
+        if stateStatus == .reconciling { return .reconciling }
+        return .idle
+    }
+
     private(set) var lastReconcile: Date?
     private(set) var lastReport: ReconcileReport?
     private(set) var pendingCount: Int = 0
@@ -60,8 +93,16 @@ final class AppModel {
 
     private let journal: Journal
     private var ticker: Task<Void, Never>?
-    private var work: Task<Void, Never>?
+    private var fileTask: Task<Void, Never>?
+    private var stateTask: Task<Void, Never>?
     private var activeEngine: SyncEngine?
+    private var stopRequested = false
+    // Decisions about held deletions, applied at the start of the next pass.
+    // Everything that touches the manifest goes through the file loop, so a
+    // click can never race a pass that is about to save.
+    private var approvedUp: Set<String> = []
+    private var approvedDown: Set<String> = []
+    private var pendingForget: [String] = []
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -76,13 +117,8 @@ final class AppModel {
         adoptVolumeIfUnpinned()
         refreshVolume()
         watchVolumes()
-        updateIdleStatus()
+        Log.write("started")
         startTicker()
-    }
-
-    private func updateIdleStatus() {
-        let missing = config.missingRequirements
-        status = missing.isEmpty ? .idle : .needsSetup(missing)
     }
 
     private func refreshJournalView() async {
@@ -145,7 +181,8 @@ final class AppModel {
             guard let self, path != "/", !path.isEmpty,
                   self.config.localRoot == path || self.config.localRoot.hasPrefix(path + "/")
             else { return }
-            self.activeEngine?.cancel()
+            Log.write("library drive is being ejected; stopping the transfer")
+            self.stopFiles()
         }
         observe(NSWorkspace.didUnmountNotification) { [weak self] _ in
             self?.refreshVolume()
@@ -190,144 +227,157 @@ final class AppModel {
                         manifestURL: ConfigStore.manifestURL,
                         mirrorsDeletions: config.mirrorsDeletions,
                         tripwire: config.deletionTripwire,
+                        keepsTrash: config.keepsTrash,
+                        passBudget: Int64(max(1, config.passBudgetGB)) << 30,
                         excludes: config.excludedPaths)
     }
 
-    // MARK: - Work
+    // MARK: - Watch state
 
-    /// One thing at a time. Returns false when something is already running.
-    @discardableResult
-    private func begin(_ body: @escaping @MainActor (AppModel) async -> String?) -> Bool {
-        guard work == nil else { return false }
-        work = Task { [weak self] in
+    private func runState(_ body: @escaping @MainActor (AppModel) async throws -> Void) {
+        guard stateTask == nil else { return }
+        stateTask = Task { [weak self] in
             guard let self else { return }
-            let failure = await body(self)
-            self.work = nil
-            self.activeEngine = nil
-            await self.refreshJournalView()
-            self.refreshVolume()
-            if let failure { self.status = .failed(failure) } else { self.updateIdleStatus() }
-        }
-        return true
-    }
-
-    /// Returns a message on failure.
-    private func reconcileBody() async -> String? {
-        guard let reconciler = reconciler() else { return nil }
-        status = .reconciling
-        do {
-            let report = try await reconciler.reconcile(journal: journal)
-            _ = try await reconciler.flush(journal: journal)
-            try? await journal.prune()
-            lastReport = report
-            lastReconcile = Date()
-            return nil
-        } catch {
-            // Almost always the canonical server being unreachable, which is
-            // expected and not alarming: the queue holds.
-            return Self.readable(error)
-        }
-    }
-
-    private func filesBody(approvedUp: Set<String> = [], approvedDown: Set<String> = []) async -> String? {
-        do {
-            guard let sync = try fileSync() else { return nil }
-            activeEngine = sync.engine
-            status = .comparingFiles
-            // Held weakly: rsync's callback fires for the whole transfer, and
-            // a strong capture would keep the model alive past a quit.
-            let report: @Sendable (RsyncProgress) -> Void = { [weak self] progress in
-                Task { @MainActor in
-                    guard let self, self.work != nil else { return }
-                    self.status = .pullingFiles(progress)
-                }
+            self.stateStatus = .reconciling
+            do {
+                try await body(self)
+                self.stateStatus = .idle
+            } catch {
+                // Almost always the canonical server being unreachable, which
+                // is expected and not alarming: the queue holds.
+                let message = Self.readable(error)
+                Log.write("watch state: \(message)")
+                self.stateStatus = .failed(message)
             }
-            let outcome = try await sync.run(approvedUp: approvedUp, approvedDown: approvedDown,
-                                             progress: report)
-            lastFiles = outcome
-            heldUp = outcome.heldUp
-            heldDown = outcome.heldDown
-            return nil
-        } catch {
-            return Self.readable(error)
-        }
-    }
-
-    // MARK: - Actions
-
-    /// Files first, so watch state is compared against what is actually here.
-    func syncEverythingNow() {
-        begin { model in
-            let filesFailure = await model.filesBody()
-            let stateFailure = await model.reconcileBody()
-            return filesFailure ?? stateFailure
+            await self.refreshJournalView()
+            self.stateTask = nil
         }
     }
 
     /// Bring watch state into line in both directions, then send anything the
     /// canonical server is owed.
     func reconcileNow() {
-        begin { await $0.reconcileBody() }
+        guard let reconciler = reconciler() else { return }
+        runState { model in
+            let report = try await reconciler.reconcile(journal: model.journal)
+            let sent = try await reconciler.flush(journal: model.journal)
+            try? await model.journal.prune()
+            model.lastReport = report
+            model.lastReconcile = Date()
+            if report.queuedUp > 0 || report.appliedDown > 0 {
+                Log.write("watch state: \(report.queuedUp) queued up, "
+                          + "\(report.appliedDown) applied here (\(sent))")
+            }
+        }
     }
 
     /// Send only what is queued. Cheap, and the right thing to try when the
     /// canonical server has just come back.
     func flushNow() {
-        begin { model in
-            guard let reconciler = model.reconciler() else { return nil }
-            model.status = .reconciling
-            do {
-                _ = try await reconciler.flush(journal: model.journal)
-                return nil
-            } catch {
-                return Self.readable(error)
+        guard let reconciler = reconciler() else { return }
+        runState { model in _ = try await reconciler.flush(journal: model.journal) }
+    }
+
+    // MARK: - Files
+
+    private enum PassResult { case done, more, stopped, failed(String) }
+
+    private func filesPass() async -> PassResult {
+        do {
+            guard let sync = try fileSync() else { return .done }
+            activeEngine = sync.engine
+            if !pendingForget.isEmpty {
+                try sync.forget(pendingForget)
+                pendingForget = []
             }
+            let up = approvedUp, down = approvedDown
+            approvedUp = []; approvedDown = []
+            fileStatus = .comparing
+            // Held weakly: rsync's callback fires for the whole transfer, and
+            // a strong capture would keep the model alive past a quit.
+            let report: @Sendable (RsyncProgress) -> Void = { [weak self] progress in
+                Task { @MainActor in
+                    guard let self, self.fileTask != nil else { return }
+                    self.fileStatus = .pulling(progress)
+                }
+            }
+            let outcome = try await sync.run(approvedUp: up, approvedDown: down, progress: report)
+            lastFiles = outcome
+            heldUp = outcome.heldUp
+            heldDown = outcome.heldDown
+            Log.write("files: \(outcome.describing)"
+                + (outcome.heldUp.isEmpty ? "" : " · \(outcome.heldUp.count) deletions here held")
+                + (outcome.heldDown.isEmpty ? "" : " · \(outcome.heldDown.count) canonical deletions held"))
+            // Keep going while there is a backlog and the pass made headway.
+            return outcome.remainingFiles > 0 && outcome.pulled > 0 ? .more : .done
+        } catch SyncError.cancelled {
+            return .stopped
+        } catch {
+            let message = Self.readable(error)
+            Log.write("files: \(message)")
+            return .failed(message)
         }
     }
 
+    /// Run passes until the backlog is clear, something fails, or it is told
+    /// to stop. Does nothing if a run is already under way: that run picks up
+    /// any decisions made in the meantime at its next pass.
     func syncFilesNow() {
-        begin { await $0.filesBody() }
+        guard fileTask == nil, config.managesFiles else { return }
+        stopRequested = false
+        fileTask = Task { [weak self] in
+            guard let self else { return }
+            passes: while !self.stopRequested {
+                switch await self.filesPass() {
+                case .more: continue
+                case .done, .stopped: self.fileStatus = .idle; break passes
+                case let .failed(message): self.fileStatus = .failed(message); break passes
+                }
+            }
+            if self.stopRequested { self.fileStatus = .idle }
+            self.activeEngine = nil
+            self.fileTask = nil
+            self.refreshVolume()
+        }
+    }
+
+    func stopFiles() {
+        stopRequested = true
+        activeEngine?.cancel()
+    }
+
+    func syncEverythingNow() {
+        syncFilesNow()
+        reconcileNow()
     }
 
     /// The held deletions made here are right: remove them from the canonical
     /// server too.
     func applyHeldUp() {
-        let approved = Set(heldUp)
-        begin { await $0.filesBody(approvedUp: approved) }
+        approvedUp = Set(heldUp)
+        heldUp = []
+        syncFilesNow()
     }
 
     /// The held deletions made here were a mistake: fetch the files again.
     func restoreHeldUp() {
-        let paths = heldUp
-        begin { model in
-            do {
-                try model.fileSync()?.forget(paths)
-                model.heldUp = []
-            } catch { return Self.readable(error) }
-            return await model.filesBody()
-        }
+        pendingForget += heldUp
+        heldUp = []
+        syncFilesNow()
     }
 
     /// The held canonical deletions are right: remove the copies here too.
     func applyHeldDown() {
-        let approved = Set(heldDown)
-        begin { await $0.filesBody(approvedDown: approved) }
+        approvedDown = Set(heldDown)
+        heldDown = []
+        syncFilesNow()
     }
 
     /// Keep the copies here even though the canonical server dropped them.
     func keepHeldDown() {
-        let paths = heldDown
-        begin { model in
-            do {
-                try model.fileSync()?.forget(paths)
-                model.heldDown = []
-                return nil
-            } catch { return Self.readable(error) }
-        }
-    }
-
-    func cancel() {
-        activeEngine?.cancel()
+        pendingForget += heldDown
+        heldDown = []
+        syncFilesNow()
     }
 
     // MARK: - Periodic
