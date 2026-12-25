@@ -226,6 +226,165 @@ do {
     check(canonicalIndex.byPath["b.mkv"] != nil, "path matching bridges servers with no guid")
 }
 
+// MARK: - Volume identity
+
+section("VolumeProbe")
+do {
+    let library = VolumeIdentity(uuid: "AAAA", name: "plex", isInternal: false)
+    let boot = VolumeIdentity(uuid: "BBBB", name: "Macintosh HD", isInternal: true)
+    checkEqual(VolumeProbe.evaluate(found: library, pinned: library), .attached(library),
+               "the pinned drive is attached")
+    checkEqual(VolumeProbe.evaluate(found: nil, pinned: library), .missing,
+               "no folder at all means the drive is gone")
+    // The case the old emptiness check could not see: the mount point
+    // survives as an ordinary folder on the boot disk.
+    checkEqual(VolumeProbe.evaluate(found: boot, pinned: library),
+               .wrongVolume(expected: library, found: boot),
+               "a stand-in folder on another disk is refused")
+    checkEqual(VolumeProbe.evaluate(found: library, pinned: nil), .unpinned(library),
+               "nothing pinned is its own state, not approval")
+    // A renamed drive is still the same drive.
+    let renamed = VolumeIdentity(uuid: "AAAA", name: "media", isInternal: false)
+    check(VolumeProbe.evaluate(found: renamed, pinned: library).isAttached,
+          "identity is the UUID, not the name")
+    check(VolumeProbe.identity(ofPath: "/") != nil, "probes a real volume")
+    check(VolumeProbe.identity(ofPath: "/definitely/not/here") == nil,
+          "a missing path has no identity")
+}
+
+// MARK: - rsync listing
+
+section("SyncEngine.parseListLine")
+do {
+    let plain = SyncEngine.parseListLine("-rw-r--r--      1,234,567 2026/12/24 10:10:48 video/shows/Mad Men/Season 1/e01.mkv")
+    checkEqual(plain?.path, "video/shows/Mad Men/Season 1/e01.mkv", "keeps spaces in the name")
+    checkEqual(plain?.size, 1_234_567, "reads a size with separators")
+    checkEqual(SyncEngine.parseListLine("-rw-r--r-- 42 2026/01/02 03:04:05 a")?.size, 42,
+               "reads a size without separators")
+    check(SyncEngine.parseListLine("drwxr-xr-x          4,096 2026/12/24 10:10:48 video") == nil,
+          "ignores directories")
+    check(SyncEngine.parseListLine("lrwxrwxrwx             12 2026/12/24 10:10:48 a -> b") == nil,
+          "ignores symlinks")
+    checkEqual(SyncEngine.parseListLine("-rw-r--r-- 5 2026/01/02 03:04:05  leading space")?.path,
+               " leading space", "a name may begin with a space")
+    checkEqual(SyncEngine.unescape("caf\\#303\\#251.mkv"), "café.mkv",
+               "reassembles a character rsync escaped byte by byte")
+    checkEqual(SyncEngine.unescape("a\\#012b"), "a\nb", "restores an escaped newline")
+    // Exactly what rsync 3.5.2 emits for an en dash: the first byte raw, the
+    // other two escaped. The line is not valid UTF-8 until it is unescaped.
+    let dash: [UInt8] = Array("-rw-r--r-- 800 2026/12/25 15:29:29 a ".utf8) + [0xE2]
+        + Array("\\#200\\#223 b.mkv".utf8)
+    checkEqual(SyncEngine.parseListLine(bytes: dash), .file(path: "a – b.mkv", size: 800),
+               "decodes a character rsync escaped only in part")
+    let broken: [UInt8] = Array("-rw-r--r-- 1 2026/12/25 15:29:29 ".utf8) + [0xFF, 0xFE]
+    checkEqual(SyncEngine.parseListLine(bytes: broken), .unreadableName,
+               "a name that is not UTF-8 is reported, not guessed at")
+    checkEqual(SyncEngine.unescape("plain [1080p] name.mkv"), "plain [1080p] name.mkv",
+               "leaves ordinary names alone")
+}
+
+section("Shell and path safety")
+do {
+    checkEqual(Shell.quote("plain"), "'plain'", "quotes a simple word")
+    checkEqual(Shell.quote("it's"), "'it'\\''s'", "survives an apostrophe")
+    check(RelativePath.isSafe("video/shows/a.mkv"), "accepts a path inside the library")
+    check(!RelativePath.isSafe("/etc/passwd"), "rejects an absolute path")
+    check(!RelativePath.isSafe("video/../../etc"), "rejects a path that climbs out")
+    check(!RelativePath.isSafe(""), "rejects an empty path")
+    check(!RelativePath.isSafe("a//b"), "rejects an empty component")
+    check(RelativePath.isSafe("-rf/..x/file"), "a leading dash or dots in a name are fine")
+}
+
+// MARK: - The plan
+
+section("SyncPlan")
+do {
+    // Not downloaded yet: on the canonical server, not here, never tracked.
+    // This is the case that must never be read as a deletion.
+    let fresh = SyncPlan.make(manifest: [:], remote: ["a.mkv": 10, "b.mkv": 20],
+                              local: ["a.mkv": 10], mirrorsDeletions: true)
+    checkEqual(fresh.resume, ["b.mkv"], "an untracked missing file is fetched")
+    checkEqual(fresh.deletedLocally, [], "and is never treated as deleted")
+
+    // A half-synced library: most files simply have not arrived.
+    let partial = SyncPlan.make(manifest: ["a.mkv": 10],
+                                remote: ["a.mkv": 10, "b.mkv": 20, "c.mkv": 30],
+                                local: ["a.mkv": 10], mirrorsDeletions: true)
+    checkEqual(partial.deletedLocally, [], "a partial sync yields no deletions")
+    checkEqual(partial.resume, ["b.mkv", "c.mkv"], "only fetches")
+
+    // Deleted here: tracked, still on canonical unchanged, gone locally.
+    let gone = SyncPlan.make(manifest: ["a.mkv": 10, "b.mkv": 20],
+                             remote: ["a.mkv": 10, "b.mkv": 20],
+                             local: ["a.mkv": 10], mirrorsDeletions: true)
+    checkEqual(gone.deletedLocally, ["b.mkv"], "a tracked file that vanished here is a deletion")
+    checkEqual(gone.pull, [], "and is not fetched back")
+
+    // The same situation with mirroring off is the old behaviour.
+    let additive = SyncPlan.make(manifest: ["a.mkv": 10, "b.mkv": 20],
+                                 remote: ["a.mkv": 10, "b.mkv": 20],
+                                 local: ["a.mkv": 10], mirrorsDeletions: false)
+    checkEqual(additive.deletedLocally, [], "with mirroring off nothing is deleted")
+    checkEqual(additive.resume, ["b.mkv"], "the file is fetched again instead")
+
+    // Replaced upstream since it was deleted here: that is new content.
+    let upgraded = SyncPlan.make(manifest: ["b.mkv": 20], remote: ["b.mkv": 99],
+                                 local: [:], mirrorsDeletions: true)
+    checkEqual(upgraded.deletedLocally, [], "a file replaced upstream is not deleted upward")
+    checkEqual(upgraded.resume, ["b.mkv"], "it is fetched as new")
+
+    // Deleted on the canonical server.
+    let dropped = SyncPlan.make(manifest: ["a.mkv": 10], remote: [:],
+                                local: ["a.mkv": 10], mirrorsDeletions: true)
+    checkEqual(dropped.deletedOnCanonical, ["a.mkv"], "a canonical deletion comes down")
+
+    // ...unless the copy here was changed, in which case it is someone's file.
+    let edited = SyncPlan.make(manifest: ["a.mkv": 10], remote: [:],
+                               local: ["a.mkv": 11], mirrorsDeletions: true)
+    checkEqual(edited.deletedOnCanonical, [], "a locally changed file is left alone")
+    checkEqual(edited.forget, ["a.mkv"], "and stops being tracked")
+
+    // A file that only ever existed here is invisible to the plan.
+    let mine = SyncPlan.make(manifest: [:], remote: [:], local: ["home.mov": 5],
+                             mirrorsDeletions: true)
+    checkEqual(mine.deletedOnCanonical, [], "a local-only file is never removed")
+
+    let sizes = SyncPlan.make(manifest: [:], remote: ["part.mkv": 100, "big.mkv": 50],
+                              local: ["part.mkv": 40, "big.mkv": 80], mirrorsDeletions: true)
+    checkEqual(sizes.resume, ["part.mkv"], "a shorter local file is resumed")
+    checkEqual(sizes.replace, ["big.mkv"], "a longer local file is replaced")
+    checkEqual(sizes.pullBytes, 110, "counts only the bytes still to move")
+}
+
+section("LocalScanner")
+do {
+    var scan = LocalScanner.Result()
+    scan.unreadable = ["video/locked", ".TemporaryItems"]
+    check(scan.isUnknown("video/locked/a.mkv"), "a file under an unreadable folder is unknown")
+    check(scan.isUnknown("video/locked"), "as is the folder itself")
+    check(!scan.isUnknown("video/locked-other/a.mkv"), "a sibling with a similar name is not")
+    check(!scan.isUnknown("video/open/a.mkv"), "nor is anything elsewhere")
+}
+
+section("Config compatibility")
+do {
+    // A settings file from before these keys existed must load intact. If it
+    // failed to decode, plexsat would fall back to defaults and forget the
+    // user's servers.
+    let old = """
+    {"canonicalBaseURL":"https://example.plex.direct:32400","canonicalRoot":"/home/media/plex",
+     "excludedPaths":[".stfolder"],"excludedSections":["Music"],
+     "localBaseURL":"http://127.0.0.1:32400","localRoot":"/Volumes/plex",
+     "managesFiles":false,"syncIntervalMinutes":15}
+    """
+    let config = try? JSONDecoder().decode(Config.self, from: Data(old.utf8))
+    check(config != nil, "an older settings file still decodes")
+    checkEqual(config?.localRoot, "/Volumes/plex", "and keeps its values")
+    checkEqual(config?.mirrorsDeletions, false, "deletion mirroring defaults to off")
+    checkEqual(config?.localVolume, nil, "no drive is pinned until one is seen")
+    checkEqual(config?.deletionTripwire, 20, "the tripwire has a default")
+}
+
 print("\n\(checks - failures)/\(checks) checks passed")
 if failures > 0 {
     print("\(failures) FAILED")

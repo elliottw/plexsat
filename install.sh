@@ -31,13 +31,14 @@ if ! /usr/bin/codesign --verify --strict "$DEST" 2>/dev/null; then
   echo "    macOS will ask for Keychain access on every launch." >&2
 fi
 
-# A Keychain ACL records the trusted application by PATH as well as by
-# designated requirement, so moving the bundle here from build/ makes macOS
-# prompt once even though the signature is unchanged. Answering "Always Allow"
-# records this path and it does not recur, because rebuilds keep the same
-# requirement and the app now stays put.
-echo "    note: macOS may ask once for Keychain access, because the app moved."
-echo "          Choosing \"Always Allow\" records this path for good."
+# Expect one Keychain prompt after every install of a self-signed build.
+# A certificate with no Apple team ID gives macOS nothing durable to pin the
+# grant to except the binary's own hash, which changes with each build -- so
+# "Always Allow" lasts until the next rebuild. Observed, not assumed: a rebuild
+# installed to the same path with an identical designated requirement still
+# prompted. A Developer ID signature is what makes the grant stick.
+echo "    note: macOS will ask once for Keychain access after this install."
+echo "          Watch-state sync waits until that is answered."
 
 echo "==> writing the login item"
 mkdir -p "$(dirname "$AGENT")"

@@ -37,6 +37,10 @@ struct MenuView: View {
                 if case let .pullingFiles(progress) = model.status {
                     transfer(progress)
                 }
+                if model.config.managesFiles {
+                    drive
+                    held
+                }
                 queue
                 Divider()
                 actions
@@ -93,6 +97,63 @@ struct MenuView: View {
         }
     }
 
+    /// Says so when the library drive is not the one plexsat expects, since
+    /// that is the reason nothing is being fetched.
+    @ViewBuilder
+    private var drive: some View {
+        if !model.volume.isAttached {
+            Label(model.volume.describing, systemImage: "externaldrive.badge.exclamationmark")
+                .font(.caption).foregroundStyle(.orange)
+            Text("File sync is paused. Watch state still syncs.")
+                .font(.caption2).foregroundStyle(.secondary)
+        } else if let files = model.lastFiles {
+            Text(files.describing).font(.caption2).foregroundStyle(.tertiary)
+        }
+    }
+
+    /// Deletions over the tripwire. Nothing happens to these until a person
+    /// says which way they go.
+    @ViewBuilder
+    private var held: some View {
+        if !model.heldUp.isEmpty {
+            heldBlock(title: "\(model.heldUp.count) files deleted here are still on the canonical server",
+                      paths: model.heldUp,
+                      confirm: ("Delete there too", { model.applyHeldUp() }),
+                      undo: ("Bring them back", { model.restoreHeldUp() }))
+        }
+        if !model.heldDown.isEmpty {
+            heldBlock(title: "\(model.heldDown.count) files were removed from the canonical server",
+                      paths: model.heldDown,
+                      confirm: ("Remove here too", { model.applyHeldDown() }),
+                      undo: ("Keep them here", { model.keepHeldDown() }))
+        }
+    }
+
+    private func heldBlock(title: String, paths: [String],
+                           confirm: (String, () -> Void),
+                           undo: (String, () -> Void)) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).fixedSize(horizontal: false, vertical: true)
+            ForEach(paths.prefix(3), id: \.self) { path in
+                Text((path as NSString).lastPathComponent)
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if paths.count > 3 {
+                Text("and \(paths.count - 3) more").font(.caption2).foregroundStyle(.tertiary)
+            }
+            HStack {
+                Button(confirm.0, action: confirm.1)
+                Button(undo.0, action: undo.1)
+            }
+            .font(.caption)
+            Text("Either way nothing is erased: removed files go to .plexsat-trash.")
+                .font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+    }
+
     private var queue: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -130,7 +191,7 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button("Sync watch state now") { model.reconcileNow() }
             if model.config.managesFiles {
-                Button("Pull files now") { model.pullFilesNow() }
+                Button("Sync files now") { model.syncFilesNow() }
             }
             Button("Open Plex") {
                 if let url = URL(string: "\(model.config.localBaseURL.absoluteString)/web") {

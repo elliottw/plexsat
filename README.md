@@ -36,14 +36,23 @@ consistent across servers and needing no state of ours to interpret.
 silently reset state that was merely absent. A rare action is not worth that
 risk.
 
-**File sync is one-directional and off by default.** Nothing plexsat does can
-alter the canonical library — a mistake costs a re-download, never the
-library. It is off by default because something else may already be moving the
-files, and two movers fighting over one tree is worse than either alone.
+**File sync is off by default, and additive unless told otherwise.** It is off
+because something else may already be moving the files, and two movers
+fighting over one tree is worse than either alone. Switched on, it only ever
+adds files here until "Mirror deletions" is also switched on.
 
-**The sync refuses to run on a missing or empty library root.** An unmounted
-external drive presents as an empty directory at the same path; without that
-check a sync would read 3 TB of absent media as "not downloaded yet".
+**The library folder is pinned to a drive, not just a path.** A path says
+nothing about what is mounted there: when an external drive is detached,
+`/Volumes/name` can survive as an ordinary folder on the boot disk, and macOS
+will mount a different disk at the same path without complaint. plexsat records
+the volume UUID when the folder is chosen and refuses to transfer or delete
+anything unless that volume is the one mounted. It also listens for mount
+events: a transfer is stopped *before* the drive unmounts, and plugging the
+drive back in starts a catch-up at once.
+
+**An interrupted file never appears in the library.** Transfers land in
+`.plexsat-partial` and are moved into place when complete, so Plex never scans
+half an episode, and the next pass picks up from the partial copy.
 
 ## Building
 
@@ -68,14 +77,55 @@ silently generates empty headers.
 Working: the Plex client, cross-server matching, the journal, the reconciler,
 the rsync engine, and the menu bar app.
 
-Not done: deciding how deletions should travel (see below), and signing and
-notarising the bundle for distribution.
+Not done: signing and notarising the bundle for distribution, and emptying
+`.plexsat-trash` (see below).
 
-### The open question: deletions
+## How deletions work
 
-plexsat's file sync is one-directional by design, so **deleting a file here
-does not delete it on the canonical server**. If deletions should propagate
-upward, that needs either a bidirectional mover (Syncthing does this well) or
-an explicit, guarded delete step here — guarded because an unmounted drive
-looks exactly like "everything was deleted", and acting on that
-unconditionally would destroy the canonical library.
+A one-way copy cannot tell "not downloaded yet" from "deleted on purpose". Both
+look like a file that is on the canonical server and not here. Acting on the
+wrong reading either re-downloads what you threw away or deletes what you
+never had, and a detached drive makes *every* file look deleted.
+
+plexsat resolves this with a **manifest**: a record of every file it has seen
+present on both sides at the same size. That is the missing base state.
+
+| the file is… | in the manifest | not in the manifest |
+| --- | --- | --- |
+| on canonical, missing here | deleted here → remove from canonical | never arrived → fetch |
+| here, missing on canonical | deleted there → remove here | yours alone → never touched |
+
+With "Mirror deletions" on, each pass applies that table, behind five guards.
+Their order matters more than any one of them:
+
+1. **Right drive.** The library folder must be on the pinned volume — checked
+   before reading, after the scan, and before each destructive step.
+2. **Complete listings.** If any folder holding a tracked or expected file
+   cannot be read, the pass stops. A partial listing looks like a deletion.
+3. **Manifest only.** A file is only ever removed if plexsat itself saw it on
+   both sides. A half-finished initial sync therefore yields no deletions at
+   all, however much is missing.
+4. **Tripwire.** More deletions than the limit (20 by default) are held and
+   shown in the menu for a person to confirm or undo. Held files are not
+   re-fetched in the meantime.
+5. **Trash, not delete.** Both sides move files into a dated folder,
+   `.plexsat-trash/YYYYMMDD-HHMMSS/`, keeping their paths. Undoing a deletion
+   is moving the file back.
+
+Two cases are deliberately *not* treated as deletions: a file replaced on the
+canonical server since you deleted it here (a quality upgrade is new content
+nobody has decided about, so it is fetched), and a file you changed here after
+it was synced (it is yours now, and is left alone).
+
+Limits worth knowing:
+
+- **The trash is never emptied.** Removing a file frees no space on either
+  side until you delete the dated folder yourself. Automating an `rm -rf` on
+  the canonical server is the one thing this design refuses to do.
+- **Change detection is by size.** A file replaced by another of exactly the
+  same length is not noticed.
+- **Plex is not told.** A trashed file shows as unavailable on that server
+  until its next library scan.
+
+`plexsat-probe files --dry` prints what a pass would do without changing
+anything.

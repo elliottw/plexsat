@@ -16,6 +16,16 @@ if CommandLine.arguments.contains("reconcile") {
     exit(status)
 }
 
+if CommandLine.arguments.contains("files") {
+    exit(await FilesCommand.run(arguments: CommandLine.arguments))
+}
+
+if CommandLine.arguments.contains("volume") {
+    let config = ConfigStore.load()
+    print("\(config.localRoot): \(VolumeProbe.check(path: config.localRoot, pinned: config.localVolume).describing)")
+    exit(0)
+}
+
 guard let base = env("PLEXSAT_URL"), let token = env("PLEXSAT_TOKEN"),
       let baseURL = URL(string: base) else {
     FileHandle.standardError.write(Data("set PLEXSAT_URL and PLEXSAT_TOKEN\n".utf8))

@@ -70,6 +70,18 @@ struct SettingsView: View {
                 }
                 TextField("On the canonical server", text: $model.config.canonicalRoot,
                           prompt: Text("/home/you/plex"))
+                LabeledContent("Drive") {
+                    HStack {
+                        Text(model.volume.describing)
+                            .foregroundStyle(model.volume.isAttached ? Color.secondary : Color.orange)
+                        Button("Pin to current") { model.repinVolume() }
+                            .disabled(model.volume.isAttached)
+                    }
+                }
+                Text("plexsat remembers which drive this folder is on and will not "
+                     + "transfer or delete anything if a different one, or none, "
+                     + "is mounted there.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Both libraries hold the same tree under different roots. "
                      + "plexsat strips these to match items that Plex itself "
                      + "could not identify, such as home videos.")
@@ -79,12 +91,28 @@ struct SettingsView: View {
             Section("File transfer") {
                 Toggle("Let plexsat move the files", isOn: $model.config.managesFiles)
                 Text(model.config.managesFiles
-                     ? "plexsat pulls with its own rsync. One-directional: nothing "
-                     + "it does can alter the canonical library, and deleting a "
-                     + "file here will not delete it there."
+                     ? "plexsat fetches with its own rsync on the same schedule as "
+                     + "watch state, and again when the drive is plugged in."
                      : "Something else is moving the files. plexsat only keeps "
                      + "watch state in step, which is the part nothing else does.")
                     .font(.caption).foregroundStyle(.secondary)
+
+                if model.config.managesFiles {
+                    Toggle("Mirror deletions", isOn: $model.config.mirrorsDeletions)
+                    Text(model.config.mirrorsDeletions
+                         ? "A file deleted on either side is removed from the other, "
+                         + "into a .plexsat-trash folder rather than erased. Only "
+                         + "files plexsat has seen on both sides count, so a "
+                         + "half-finished download is never mistaken for a deletion."
+                         : "plexsat only adds files here. Deleting a file here does "
+                         + "not delete it on the canonical server, and it will be "
+                         + "fetched again.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if model.config.mirrorsDeletions {
+                        Stepper("Ask before removing more than \(model.config.deletionTripwire) files",
+                                value: $model.config.deletionTripwire, in: 0...500, step: 5)
+                    }
+                }
 
                 if model.config.managesFiles {
                     TextField("SSH user", text: $sshUser)

@@ -2,38 +2,42 @@ import Foundation
 
 public enum SyncError: Error, CustomStringConvertible {
     case rsyncMissing(String)
-    case rootUnavailable(String)
-    case rootSuspiciouslyEmpty(String)
-    case failed(code: Int32, message: String)
+    case volumeMissing(String)
+    case volumeUnpinned(String)
+    case wrongVolume(path: String, expected: String, found: String)
+    case scanFailed(String)
+    case unsafePath(String)
+    case failed(tool: String, code: Int32, message: String)
     case cancelled
 
     public var description: String {
         switch self {
         case let .rsyncMissing(where_):
             return "plexsat's bundled rsync is missing (looked in \(where_))"
-        case let .rootUnavailable(path):
-            return "the library folder is not there: \(path)"
-        case let .rootSuspiciouslyEmpty(path):
-            return "refusing to sync: \(path) exists but looks empty, "
-                 + "which usually means the drive is not mounted"
-        case let .failed(code, message):
-            return "rsync exited \(code): \(message)"
+        case let .volumeMissing(path):
+            return "the library drive is not attached (\(path) is not there)"
+        case let .volumeUnpinned(path):
+            return "\(path) has not been pinned to a drive yet; open Settings"
+        case let .wrongVolume(path, expected, found):
+            return "refusing to touch \(path): it is on “\(found)”, "
+                 + "not the library drive “\(expected)”"
+        case let .scanFailed(why):
+            return "could not read the library: \(why)"
+        case let .unsafePath(path):
+            return "refusing to act on a path outside the library: \(path)"
+        case let .failed(tool, code, message):
+            return "\(tool) exited \(code): \(message)"
         case .cancelled:
             return "cancelled"
         }
     }
 }
 
-public struct SyncSummary: Sendable, Equatable {
-    public let filesConsidered: Int
-    public let bytesTransferred: Int64
-    public let duration: TimeInterval
-    public let dryRun: Bool
-}
-
 /// Where the canonical library lives.
 public struct RemoteSpec: Sendable, Equatable, Codable {
     public let user: String
+    /// Empty means a folder on this machine, which is how the tests exercise
+    /// the whole pipeline without a server.
     public let host: String
     /// Path on the remote, relative to its home or absolute.
     public let path: String
@@ -49,30 +53,26 @@ public struct RemoteSpec: Sendable, Equatable, Codable {
         self.identityFile = identityFile
     }
 
+    public var isLocal: Bool { host.isEmpty }
+
     /// rsync's remote argument, always with a trailing slash so rsync copies
     /// the contents of the directory rather than the directory itself.
     public var rsyncSource: String {
         let p = path.hasSuffix("/") ? path : path + "/"
-        return "\(user)@\(host):\(p)"
+        return isLocal ? p : "\(user)@\(host):\(p)"
     }
 }
 
-/// Pulls the canonical library down with the bundled rsync.
-///
-/// Deliberately one-directional. The canonical server cannot be altered by
-/// anything this type does, which is the property that makes a satellite safe
-/// to run: a mistake here costs a re-download, never the library.
+/// Drives the bundled rsync, and ssh for the one thing rsync cannot do.
 public actor SyncEngine {
     private let rsync: URL
-    private let remote: RemoteSpec
-    private let localRoot: URL
+    public let remote: RemoteSpec
     private let excludes: [String]
-    private var current: Process?
+    private let box = ProcessBox()
 
-    public init(rsync: URL, remote: RemoteSpec, localRoot: URL, excludes: [String] = []) {
+    public init(rsync: URL, remote: RemoteSpec, excludes: [String] = []) {
         self.rsync = rsync
         self.remote = remote
-        self.localRoot = localRoot
         self.excludes = excludes
     }
 
@@ -97,113 +97,226 @@ public actor SyncEngine {
         return helper
     }
 
-    /// Refuse to run when the library folder is missing or looks unmounted.
-    ///
-    /// An external drive that has gone away presents as an empty directory at
-    /// the same path. Without this check a sync would happily treat 3 TB of
-    /// absent media as "not downloaded yet" and start again from zero.
-    private func checkRoot() throws {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: localRoot.path,
-                                             isDirectory: &isDirectory),
-              isDirectory.boolValue else {
-            throw SyncError.rootUnavailable(localRoot.path)
-        }
-        let contents = (try? FileManager.default.contentsOfDirectory(
-            atPath: localRoot.path)) ?? []
-        let meaningful = contents.filter { !$0.hasPrefix(".") }
-        if meaningful.isEmpty {
-            throw SyncError.rootSuspiciouslyEmpty(localRoot.path)
+    /// Stop whatever is running. Safe to call from anywhere, at any time:
+    /// it does not wait for the actor, which may be mid-transfer.
+    public nonisolated func cancel() {
+        box.terminate()
+    }
+
+    private var sshArguments: [String] {
+        var args = ["-o", "BatchMode=yes"]
+        if let identity = remote.identityFile { args += ["-i", identity] }
+        return args
+    }
+
+    private var transportArguments: [String] {
+        guard !remote.isLocal else { return [] }
+        // rsync splits -e on whitespace but honours quotes.
+        let words = (["ssh"] + sshArguments).map { $0.contains(" ") ? Shell.quote($0) : $0 }
+        return ["-e", words.joined(separator: " ")]
+    }
+
+    private func check(_ output: Subprocess.Output, tool: String,
+                       tolerating: Set<Int32> = []) throws {
+        if box.wasCancelled { throw SyncError.cancelled }
+        guard output.status == 0 || tolerating.contains(output.status) else {
+            throw SyncError.failed(tool: tool, code: output.status, message: output.stderr)
         }
     }
 
-    private func arguments(dryRun: Bool) -> [String] {
+    // MARK: - Listing
+
+    public struct Listing: Sendable {
+        public var files: [String: Int64] = [:]
+        /// Names that were not valid UTF-8 and so cannot be matched reliably.
+        public var unreadableNames = 0
+    }
+
+    /// Every regular file on the canonical side, with its size.
+    public func listRemote() async throws -> Listing {
+        box.reset()
+        var args = ["-r", "--list-only", "--no-motd", "--no-h", "-8"]
+        args += transportArguments
+        for pattern in excludes { args += ["--exclude", pattern] }
+        args.append(remote.rsyncSource)
+        let output = try await Subprocess.run(rsync, args, box: box)
+        try check(output, tool: "rsync")
+
+        var listing = Listing()
+        for line in output.stdout.split(separator: 0x0a) {
+            guard line.first == UInt8(ascii: "-") else { continue }
+            switch Self.parseListLine(bytes: Array(line)) {
+            case let .file(path, size): listing.files[path] = size
+            case .unreadableName: listing.unreadableNames += 1
+            case .notAFile: break
+            }
+        }
+        return listing
+    }
+
+    public enum ListLine: Equatable {
+        case file(path: String, size: Int64)
+        /// A regular file whose name is not valid UTF-8 even once unescaped.
+        case unreadableName
+        case notAFile
+    }
+
+    /// One line of `rsync --list-only`:
+    /// `-rw-r--r--      1,234 2026/12/24 10:10:48 some/file name.mkv`
+    ///
+    /// Works on bytes, not text. rsync escapes individual bytes it considers
+    /// unprintable as `\#ooo`, and will escape two bytes of a three-byte
+    /// character while leaving the first alone, so a line is not valid UTF-8
+    /// until the escapes have been undone.
+    public static func parseListLine(bytes: [UInt8]) -> ListLine {
+        let space = UInt8(ascii: " ")
+        guard bytes.first == UInt8(ascii: "-") else { return .notAFile }
+        var i = 0
+        func field() -> ArraySlice<UInt8>? {
+            guard let end = bytes[i...].firstIndex(of: space) else { return nil }
+            let value = bytes[i..<end]
+            i = end
+            while i < bytes.count, bytes[i] == space { i += 1 }
+            return value
+        }
+        guard field() != nil, let sizeBytes = field(), let date = field() else { return .notAFile }
+        // After the time comes exactly one space, then the name verbatim. A
+        // name may itself begin with spaces, so nothing more is skipped.
+        guard let timeEnd = bytes[i...].firstIndex(of: space), timeEnd + 1 < bytes.count,
+              date.contains(UInt8(ascii: "/")), bytes[i..<timeEnd].contains(UInt8(ascii: ":")),
+              let size = Int64(String(decoding: sizeBytes.filter { $0 != UInt8(ascii: ",") },
+                                      as: UTF8.self))
+        else { return .notAFile }
+        let name = unescape(bytes: bytes[(timeEnd + 1)...])
+        guard let path = String(validatingUTF8: name.map { CChar(bitPattern: $0) } + [0]) else {
+            return .unreadableName
+        }
+        return .file(path: path, size: size)
+    }
+
+    public static func parseListLine(_ line: String) -> (path: String, size: Int64)? {
+        if case let .file(path, size) = parseListLine(bytes: Array(line.utf8)) {
+            return (path, size)
+        }
+        return nil
+    }
+
+    static func unescape(bytes: ArraySlice<UInt8>) -> [UInt8] {
+        let bytes = Array(bytes)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == UInt8(ascii: "\\"), i + 4 < bytes.count,
+               bytes[i + 1] == UInt8(ascii: "#"),
+               let value = UInt8(String(decoding: bytes[(i + 2)...(i + 4)], as: UTF8.self),
+                                 radix: 8) {
+                out.append(value)
+                i += 5
+            } else {
+                out.append(bytes[i])
+                i += 1
+            }
+        }
+        return out
+    }
+
+    public static func unescape(_ name: String) -> String {
+        String(decoding: unescape(bytes: ArraySlice(name.utf8)), as: UTF8.self)
+    }
+
+    // MARK: - Pulling
+
+    /// Fetch exactly these files. The list is handed to rsync NUL-separated
+    /// in a file, so no name can be mistaken for a pattern or an option.
+    ///
+    /// An interrupted file is kept in `.plexsat-partial` and picked up from
+    /// there next time, so a half-transferred episode never appears in the
+    /// library where Plex would scan it. (rsync refuses --append-verify
+    /// alongside --partial-dir; the partial folder is the better of the two
+    /// for exactly that reason.)
+    public func pull(_ files: [String], into localRoot: String,
+                     progress: @Sendable @escaping (RsyncProgress) -> Void) async throws {
+        guard !files.isEmpty else { return }
+        box.reset()
+        let list = FileManager.default.temporaryDirectory
+            .appendingPathComponent("plexsat-files-\(UUID().uuidString)")
+        try Data(files.joined(separator: "\0").utf8).write(to: list)
+        defer { try? FileManager.default.removeItem(at: list) }
+
         var args = [
             "-a",
             "--info=progress2",
             "--no-inc-recursive",   // progress2 needs the total up front
-            "--append-verify",      // resume a part-transferred file
             "--partial-dir=.plexsat-partial",
             "--human-readable",
+            "--from0",
+            "--files-from=\(list.path)",
         ]
-        if dryRun { args.append("--dry-run") }
-
-        var ssh = ["ssh", "-o", "BatchMode=yes"]
-        if let identity = remote.identityFile {
-            ssh += ["-i", identity]
-        }
-        args.append("-e")
-        args.append(ssh.joined(separator: " "))
-
-        for pattern in excludes {
-            args.append("--exclude")
-            args.append(pattern)
-        }
+        args += transportArguments
         args.append(remote.rsyncSource)
-        args.append(localRoot.path.hasSuffix("/") ? localRoot.path : localRoot.path + "/")
-        return args
+        args.append(localRoot.hasSuffix("/") ? localRoot : localRoot + "/")
+
+        // rsync separates progress updates with \r, so reading by line would
+        // show nothing until the transfer ended.
+        let splitter = ProgressSplitter(progress)
+        let output = try await Subprocess.run(rsync, args, box: box,
+                                              onStdout: { splitter.feed($0) })
+        // 24 is "some source files vanished", which is ordinary on a server
+        // whose library changes while it is being read.
+        try check(output, tool: "rsync", tolerating: [24])
     }
 
-    /// Run a pull. `progress` is called on rsync's own cadence.
-    public func pull(dryRun: Bool = false,
-                     progress: @Sendable @escaping (RsyncProgress) -> Void)
-    async throws -> SyncSummary {
-        try checkRoot()
+    // MARK: - Trash
 
-        let started = Date()
-        let process = Process()
-        process.executableURL = rsync
-        process.arguments = arguments(dryRun: dryRun)
-
-        let out = Pipe()
-        let err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
-
-        try process.run()
-        current = process
-
-        // rsync separates progress updates with \r, so a line-oriented read
-        // would block until the transfer ended.
-        var last = RsyncProgress(bytes: 0, percent: 0, rate: "", eta: "",
-                                 filesRemaining: nil, filesTotal: nil)
-        var buffer = Data()
-        let handle = out.fileHandleForReading
-        while true {
-            let chunk = handle.availableData
-            if chunk.isEmpty { break }
-            buffer.append(chunk)
-            while let idx = buffer.firstIndex(where: { $0 == 0x0d || $0 == 0x0a }) {
-                let lineData = buffer[buffer.startIndex..<idx]
-                buffer.removeSubrange(buffer.startIndex...idx)
-                guard let line = String(data: lineData, encoding: .utf8) else { continue }
-                if let parsed = RsyncProgress.parse(line) {
-                    last = parsed
-                    progress(parsed)
-                }
-            }
+    /// Move files on the canonical side into a dated folder under
+    /// `.plexsat-trash`. Never deletes: every upward deletion can be undone by
+    /// moving the file back.
+    public func trashRemote(_ paths: [String], stamp: String) async throws {
+        guard !paths.isEmpty else { return }
+        for path in paths where !RelativePath.isSafe(path) {
+            throw SyncError.unsafePath(path)
         }
+        box.reset()
+        // xargs -0 and a plain sh loop: available on Linux, BSD and busybox
+        // alike, and the names never pass through a shell's parser.
+        let script = #"for p do d="$0/$(dirname -- "$p")"; mkdir -p -- "$d" && mv -- "$p" "$d/" || exit 255; done"#
+        var root = remote.path
+        if root.hasPrefix("~/") { root.removeFirst(2) }
+        let command = "cd -- \(Shell.quote(root)) && xargs -0 sh -c \(Shell.quote(script)) "
+                    + Shell.quote(".plexsat-trash/\(stamp)")
+        let input = Data((paths.joined(separator: "\0") + "\0").utf8)
 
-        process.waitUntilExit()
-        current = nil
-
-        let stderr = String(data: err.fileHandleForReading.readDataToEndOfFile(),
-                            encoding: .utf8) ?? ""
-        guard process.terminationStatus == 0 else {
-            if process.terminationReason == .uncaughtSignal {
-                throw SyncError.cancelled
-            }
-            throw SyncError.failed(code: process.terminationStatus,
-                                   message: stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        let output: Subprocess.Output
+        if remote.isLocal {
+            output = try await Subprocess.run(URL(fileURLWithPath: "/bin/sh"),
+                                              ["-c", command], stdin: input, box: box)
+        } else {
+            output = try await Subprocess.run(
+                URL(fileURLWithPath: "/usr/bin/ssh"),
+                sshArguments + ["\(remote.user)@\(remote.host)", command],
+                stdin: input, box: box)
         }
-
-        return SyncSummary(filesConsidered: last.filesTotal ?? 0,
-                           bytesTransferred: last.bytes,
-                           duration: Date().timeIntervalSince(started),
-                           dryRun: dryRun)
+        try check(output, tool: remote.isLocal ? "sh" : "ssh")
     }
+}
 
-    public func cancel() {
-        current?.terminate()
+/// Splits rsync's output on \r and \n and reports each progress line.
+private final class ProgressSplitter: @unchecked Sendable {
+    private var buffer = Data()
+    private let report: @Sendable (RsyncProgress) -> Void
+
+    init(_ report: @Sendable @escaping (RsyncProgress) -> Void) { self.report = report }
+
+    func feed(_ chunk: Data) {
+        buffer.append(chunk)
+        while let idx = buffer.firstIndex(where: { $0 == 0x0d || $0 == 0x0a }) {
+            let lineData = buffer[buffer.startIndex..<idx]
+            buffer.removeSubrange(buffer.startIndex...idx)
+            if let line = String(data: lineData, encoding: .utf8),
+               let parsed = RsyncProgress.parse(line) {
+                report(parsed)
+            }
+        }
     }
 }

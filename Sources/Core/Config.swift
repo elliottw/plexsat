@@ -27,6 +27,17 @@ public struct Config: Codable, Sendable, Equatable {
     /// does.
     public var managesFiles: Bool
 
+    /// The drive the local library folder was on when it was chosen. File
+    /// sync refuses to run against anything else.
+    public var localVolume: VolumeIdentity?
+
+    /// Whether a deletion on one side is carried to the other. Off by
+    /// default: with it off, plexsat only ever adds files here.
+    public var mirrorsDeletions: Bool
+
+    /// The most deletions one pass may make without asking.
+    public var deletionTripwire: Int
+
     public static let `default` = Config(
         canonicalBaseURL: nil,
         localBaseURL: URL(string: "http://127.0.0.1:32400")!,
@@ -34,14 +45,16 @@ public struct Config: Codable, Sendable, Equatable {
         localRoot: "",
         remote: nil,
         excludedSections: [],
-        excludedPaths: [".plexsat-partial", ".stfolder", ".stversions", "@eaDir"],
+        excludedPaths: [".plexsat-partial", ".plexsat-trash", ".stfolder", ".stversions", "@eaDir"],
         syncIntervalMinutes: 15,
         managesFiles: false
     )
 
     public init(canonicalBaseURL: URL?, localBaseURL: URL, canonicalRoot: String,
                 localRoot: String, remote: RemoteSpec?, excludedSections: [String],
-                excludedPaths: [String], syncIntervalMinutes: Int, managesFiles: Bool) {
+                excludedPaths: [String], syncIntervalMinutes: Int, managesFiles: Bool,
+                localVolume: VolumeIdentity? = nil, mirrorsDeletions: Bool = false,
+                deletionTripwire: Int = 20) {
         self.canonicalBaseURL = canonicalBaseURL
         self.localBaseURL = localBaseURL
         self.canonicalRoot = canonicalRoot
@@ -51,6 +64,32 @@ public struct Config: Codable, Sendable, Equatable {
         self.excludedPaths = excludedPaths
         self.syncIntervalMinutes = syncIntervalMinutes
         self.managesFiles = managesFiles
+        self.localVolume = localVolume
+        self.mirrorsDeletions = mirrorsDeletions
+        self.deletionTripwire = deletionTripwire
+    }
+
+    /// Decoded by hand so that a settings file written by an older version,
+    /// which lacks the newer keys, still loads. The synthesised decoder would
+    /// reject it, and a rejected file is replaced by the defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Config.default
+        canonicalBaseURL = try c.decodeIfPresent(URL.self, forKey: .canonicalBaseURL)
+        localBaseURL = try c.decodeIfPresent(URL.self, forKey: .localBaseURL) ?? d.localBaseURL
+        canonicalRoot = try c.decodeIfPresent(String.self, forKey: .canonicalRoot) ?? ""
+        localRoot = try c.decodeIfPresent(String.self, forKey: .localRoot) ?? ""
+        remote = try c.decodeIfPresent(RemoteSpec.self, forKey: .remote)
+        excludedSections = try c.decodeIfPresent([String].self, forKey: .excludedSections) ?? []
+        excludedPaths = try c.decodeIfPresent([String].self, forKey: .excludedPaths)
+            ?? d.excludedPaths
+        syncIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .syncIntervalMinutes)
+            ?? d.syncIntervalMinutes
+        managesFiles = try c.decodeIfPresent(Bool.self, forKey: .managesFiles) ?? false
+        localVolume = try c.decodeIfPresent(VolumeIdentity.self, forKey: .localVolume)
+        mirrorsDeletions = try c.decodeIfPresent(Bool.self, forKey: .mirrorsDeletions) ?? false
+        deletionTripwire = try c.decodeIfPresent(Int.self, forKey: .deletionTripwire)
+            ?? d.deletionTripwire
     }
 
     /// What still has to be filled in before plexsat can do anything.
@@ -73,6 +112,7 @@ public enum ConfigStore {
 
     public static var configURL: URL { directory.appendingPathComponent("config.json") }
     public static var journalURL: URL { directory.appendingPathComponent("journal.json") }
+    public static var manifestURL: URL { directory.appendingPathComponent("manifest.json") }
 
     public static func load() -> Config {
         guard let data = try? Data(contentsOf: configURL),

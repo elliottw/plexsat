@@ -73,6 +73,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <!-- Menu bar only: no Dock icon, no main window. -->
   <key>LSUIElement</key><true/>
+  <!-- Shown by macOS the first time file sync reads the library folder. -->
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>plexsat keeps the library folder on this drive in step with your canonical Plex server.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>plexsat keeps the library folder on this volume in step with your canonical Plex server.</string>
   <key>NSHumanReadableCopyright</key><string></string>
 </dict>
 </plist>
