@@ -297,7 +297,10 @@ public actor SyncEngine {
             action = "xargs -0 sh -c \(Shell.quote(script)) "
                    + Shell.quote(".plexsat-trash/\(trashStamp)")
         } else {
-            action = "xargs -0 rm -f --"
+            // Not -f: a name that matches nothing must be an error. Passing
+            // over it in silence would report a deletion that never happened,
+            // and the next pass would fetch the file straight back.
+            action = "xargs -0 rm --"
         }
         let command = "cd -- \(Shell.quote(root)) && \(action)"
         let input = Data((paths.joined(separator: "\0") + "\0").utf8)

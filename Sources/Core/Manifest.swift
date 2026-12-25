@@ -180,7 +180,12 @@ public enum LocalScanner {
 
         for case let url as URL in walker {
             if excludedNames.contains(url.lastPathComponent) {
-                walker.skipDescendants()
+                // Only a folder has descendants to skip. Asking the walker to
+                // skip them for a file makes it abandon the rest of the folder
+                // the file is in -- so one .DS_Store hid every file beside it.
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    walker.skipDescendants()
+                }
                 continue
             }
             guard let path = relative(url) else {
@@ -201,5 +206,20 @@ public enum LocalScanner {
             throw ScanError(path: root, underlying: "permission denied")
         }
         return result
+    }
+}
+
+/// The exact spelling a listing holds for a path.
+///
+/// Swift compares strings by canonical equivalence, so "é" written as one
+/// character and as "e" plus a combining accent are the same dictionary key.
+/// macOS volumes agree; a Linux filesystem compares bytes and does not. A Mac
+/// that received its files from another tool commonly holds the decomposed
+/// form while the server holds the composed one, so a path must be handed to
+/// each side in that side's own spelling or it names nothing there.
+public enum Spelling {
+    public static func asHeld(_ path: String, in listing: [String: Int64]) -> String {
+        guard let index = listing.index(forKey: path) else { return path }
+        return listing[index].key
     }
 }

@@ -208,6 +208,19 @@ public struct FileSync: Sendable {
         outcome.unreadableNames = snap.unreadableNames
         let trashStamp = keepsTrash ? Self.stamp() : nil
 
+        // Do not take the scan's word for anything it says is missing. Ask
+        // the disk directly about every file this pass would delete upstream
+        // or fetch, and stop if the two disagree: a scan that overlooks files
+        // that are there would otherwise turn into deletions.
+        let chosen = Self.choose(from: plan.pull, sizes: snap.remote,
+                                 modified: snap.modified, budget: passBudget)
+        for path in plan.deletedLocally + chosen where snap.local[path] == nil {
+            if localSize(path) != nil {
+                throw SyncError.scanFailed(
+                    "the scan missed a file that is on the disk (\(path)); nothing was changed")
+            }
+        }
+
         for path in plan.forget { manifest.files[path] = nil }
 
         func save() throws {
@@ -221,6 +234,7 @@ public struct FileSync: Sendable {
                 try verifyVolume()
                 // Look once more: anything that has reappeared is not deleted.
                 let gone = plan.deletedLocally.filter { localSize($0) == nil }
+                    .map { Spelling.asHeld($0, in: snap.remote) }
                 try await engine.removeRemote(gone, trashStamp: trashStamp)
                 for path in plan.deletedLocally { manifest.files[path] = nil }
                 outcome.trashedOnCanonical = gone.count
@@ -234,8 +248,9 @@ public struct FileSync: Sendable {
         if !plan.deletedOnCanonical.isEmpty {
             if allowed(plan.deletedOnCanonical, approved: approvedDown) {
                 try verifyVolume()
-                outcome.trashedLocally = try removeLocal(plan.deletedOnCanonical,
-                                                         trashStamp: trashStamp)
+                outcome.trashedLocally = try removeLocal(
+                    plan.deletedOnCanonical.map { Spelling.asHeld($0, in: snap.local) },
+                    trashStamp: trashStamp)
                 for path in plan.deletedOnCanonical { manifest.files[path] = nil }
                 try save()
             } else {
@@ -245,8 +260,6 @@ public struct FileSync: Sendable {
 
         // Fetch. plan.pull already leaves out everything deleted here, held or
         // not, so a deletion awaiting a decision does not quietly come back.
-        let chosen = Self.choose(from: plan.pull, sizes: snap.remote,
-                                 modified: snap.modified, budget: passBudget)
         var pullError: Error?
         do {
             try verifyVolume()

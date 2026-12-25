@@ -55,7 +55,7 @@ public struct Config: Codable, Sendable, Equatable {
         remote: nil,
         excludedSections: [],
         excludedPaths: [".plexsat-partial", ".plexsat-trash", ".stfolder", ".stversions",
-                        ".stignore", ".syncthing.*.tmp", ".bzvol", "@eaDir"],
+                        ".stignore", ".syncthing.*.tmp", ".bzvol", "._*", "@eaDir"],
         syncIntervalMinutes: 15,
         managesFiles: false
     )

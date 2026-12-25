@@ -357,6 +357,23 @@ do {
     checkEqual(sizes.pullBytes, 110, "counts only the bytes still to move")
 }
 
+section("Spelling")
+do {
+    let composed = "movies/Sir\u{0101}t (2025)/caf\u{00E9}.mkv"
+    let decomposed = "movies/Sira\u{0304}t (2025)/cafe\u{0301}.mkv"
+    check(composed == decomposed, "Swift treats the two forms as one string")
+    check(Array(composed.utf8) != Array(decomposed.utf8), "though their bytes differ")
+    let remote: [String: Int64] = [composed: 5]
+    checkEqual(Array(Spelling.asHeld(decomposed, in: remote).utf8), Array(composed.utf8),
+               "a path is handed back in the listing's own bytes")
+    checkEqual(Spelling.asHeld("absent.mkv", in: remote), "absent.mkv",
+               "a path the listing lacks is returned as given")
+    let plan = SyncPlan.make(manifest: [decomposed: 5], remote: remote, local: [:],
+                             mirrorsDeletions: true)
+    checkEqual(plan.deletedLocally.count, 1, "a deletion is recognised across the two forms")
+    checkEqual(plan.pull.count, 0, "and the file is not fetched back")
+}
+
 section("FileSync.choose")
 do {
     let sizes: [String: Int64] = ["old.mkv": 10, "new.mkv": 10, "mid.mkv": 10, "huge.mkv": 500]
@@ -376,6 +393,31 @@ do {
 }
 
 section("LocalScanner")
+do {
+    // A real folder, because the bug this guards against lived in how the
+    // directory walker behaves, not in any logic that can be faked.
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("plexsat-scan-\(UUID().uuidString)")
+    let fm = FileManager.default
+    try? fm.createDirectory(at: root.appendingPathComponent("show/Season 1"),
+                            withIntermediateDirectories: true)
+    try? fm.createDirectory(at: root.appendingPathComponent(".stversions/old"),
+                            withIntermediateDirectories: true)
+    for name in ["show/.DS_Store", "show/Season 1/.DS_Store", "show/Season 1/e1.mkv",
+                 "show/Season 1/e2.mkv", "show/poster.jpg", ".stversions/old/gone.mkv",
+                 "top.mkv"] {
+        try? Data("x".utf8).write(to: root.appendingPathComponent(name))
+    }
+    let found = try? LocalScanner.scan(root: root.path,
+                                       excludedNames: [".DS_Store", ".stversions"])
+    checkEqual(found?.files.keys.sorted(),
+               ["show/Season 1/e1.mkv", "show/Season 1/e2.mkv", "show/poster.jpg", "top.mkv"],
+               "an excluded file hides only itself, not the files beside it")
+    check(found?.files["show/Season 1/.DS_Store"] == nil, "the excluded file is left out")
+    check(found?.files.keys.contains { $0.hasPrefix(".stversions") } == false,
+          "an excluded folder is skipped whole")
+    try? fm.removeItem(at: root)
+}
 do {
     var scan = LocalScanner.Result()
     scan.unreadable = ["video/locked", ".TemporaryItems"]
