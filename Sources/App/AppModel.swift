@@ -198,19 +198,23 @@ final class AppModel {
 
     // MARK: - Clients
 
-    private func clients() -> (canonical: PlexClient, local: PlexClient)? {
-        guard let canonicalURL = config.canonicalBaseURL,
-              let canonicalToken = TokenStore.get(.canonical)
-        else { return nil }
+    private func clients() async -> (canonical: PlexClient, local: PlexClient)? {
+        guard let canonicalURL = config.canonicalBaseURL else { return nil }
+        // Off the main actor. macOS can hold a Keychain read open behind a
+        // prompt for as long as nobody answers it, and read here it would
+        // freeze the menu and file sync, neither of which needs a token.
+        let tokens = await Task.detached {
+            (TokenStore.get(.canonical), TokenStore.get(.local))
+        }.value
+        guard let canonicalToken = tokens.0 else { return nil }
         // The local server usually accepts an unauthenticated request from
         // this machine, but use a token when one has been stored.
-        let localToken = TokenStore.get(.local) ?? canonicalToken
         return (PlexClient(baseURL: canonicalURL, token: canonicalToken),
-                PlexClient(baseURL: config.localBaseURL, token: localToken))
+                PlexClient(baseURL: config.localBaseURL, token: tokens.1 ?? canonicalToken))
     }
 
-    private func reconciler() -> Reconciler? {
-        guard let (canonical, local) = clients() else { return nil }
+    private func reconciler() async -> Reconciler? {
+        guard let (canonical, local) = await clients() else { return nil }
         return Reconciler(canonical: canonical, local: local,
                           canonicalRoots: [config.canonicalRoot],
                           localRoots: [config.localRoot],
@@ -257,8 +261,8 @@ final class AppModel {
     /// Bring watch state into line in both directions, then send anything the
     /// canonical server is owed.
     func reconcileNow() {
-        guard let reconciler = reconciler() else { return }
         runState { model in
+            guard let reconciler = await model.reconciler() else { return }
             let report = try await reconciler.reconcile(journal: model.journal)
             let sent = try await reconciler.flush(journal: model.journal)
             try? await model.journal.prune()
@@ -274,8 +278,10 @@ final class AppModel {
     /// Send only what is queued. Cheap, and the right thing to try when the
     /// canonical server has just come back.
     func flushNow() {
-        guard let reconciler = reconciler() else { return }
-        runState { model in _ = try await reconciler.flush(journal: model.journal) }
+        runState { model in
+            guard let reconciler = await model.reconciler() else { return }
+            _ = try await reconciler.flush(journal: model.journal)
+        }
     }
 
     // MARK: - Files

@@ -145,8 +145,13 @@ struct SettingsView: View {
 
     private func loadFields() {
         canonicalURLText = model.config.canonicalBaseURL?.absoluteString ?? ""
-        canonicalToken = TokenStore.get(.canonical) ?? ""
-        tokenStatus = canonicalToken.isEmpty ? "" : "saved"
+        // Read in the background for the same reason the model does: a
+        // Keychain prompt must not freeze the window that is being opened.
+        Task {
+            let stored = await Task.detached { TokenStore.get(.canonical) }.value ?? ""
+            if canonicalToken.isEmpty { canonicalToken = stored }
+            tokenStatus = canonicalToken.isEmpty ? "" : "saved"
+        }
         if let remote = model.config.remote {
             sshUser = remote.user
             sshHost = remote.host
