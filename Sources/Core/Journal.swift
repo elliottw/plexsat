@@ -72,7 +72,7 @@ public struct JournalEntry: Codable, Sendable, Identifiable, Equatable {
 ///
 /// This exists because the satellite is routinely used while the canonical
 /// server is unreachable -- that is one of the two reasons it exists at all.
-/// Watching something with the internet down has to end with whatbox knowing
+/// Watching something with the internet down has to end with the canonical server knowing
 /// about it once the line is back, so every change is written to disk before
 /// it is attempted and only cleared once the server has acknowledged it.
 ///

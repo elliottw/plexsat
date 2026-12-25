@@ -191,8 +191,8 @@ do {
 
 section("ItemIndex / match keys")
 do {
-    checkEqual(ItemIndex.relativePath("/home/poorlymadepoint/plex/video/shows/Mad Men/s.mkv",
-                                      roots: ["/home/poorlymadepoint/plex"]),
+    checkEqual(ItemIndex.relativePath("/home/media/plex/video/shows/Mad Men/s.mkv",
+                                      roots: ["/home/media/plex"]),
                "video/shows/Mad Men/s.mkv", "strips the canonical root")
     checkEqual(ItemIndex.relativePath("/Volumes/plex/video/shows/Mad Men/s.mkv",
                                       roots: ["/Volumes/plex"]),
@@ -221,8 +221,8 @@ do {
     // A home video with no guid is exactly the case Trakt-style tools drop.
     let localTwin = Item(ratingKey: "99", guid: nil, title: "B",
                          sectionKey: "1", duration: 100,
-                         files: ["/home/poorlymadepoint/plex/b.mkv"], state: WatchState())
-    let canonicalIndex = ItemIndex(items: [localTwin], roots: ["/home/poorlymadepoint/plex"])
+                         files: ["/home/media/plex/b.mkv"], state: WatchState())
+    let canonicalIndex = ItemIndex(items: [localTwin], roots: ["/home/media/plex"])
     check(canonicalIndex.byPath["b.mkv"] != nil, "path matching bridges servers with no guid")
 }
 
