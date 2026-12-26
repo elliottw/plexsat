@@ -66,6 +66,13 @@ public struct MediaContainerParser {
         }
     }
 
+    /// Every entry with its raw attributes, for comparing descriptive fields.
+    public func libraryEntries() -> [LibraryEntry] {
+        (directories.map { LibraryEntry(attributes: $0) }
+         + rawItems.map { LibraryEntry(attributes: $0.attributes, files: $0.files) })
+            .filter { $0.attributes["ratingKey"] != nil }
+    }
+
     private final class Delegate: NSObject, XMLParserDelegate {
         var directories: [[String: String]] = []
         var items: [RawItem] = []
@@ -95,6 +102,66 @@ public struct MediaContainerParser {
             default:
                 break
             }
+        }
+    }
+}
+
+/// One item read in full: its attributes and the tags hung beneath it.
+public enum MetadataDetailParser {
+    public static let tagKinds = ["Genre", "Style", "Mood", "Collection", "Label", "Country"]
+
+    public static func parse(_ data: Data) -> (attributes: [String: String], tags: [String: [String]])? {
+        let delegate = Delegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        guard let attributes = delegate.attributes else { return nil }
+        return (attributes, delegate.tags)
+    }
+
+    /// Which image in a list of posters or backgrounds is the chosen one, by
+    /// the name Plex gives it. Images from the same source carry the same
+    /// name on any server, which is what lets two servers be compared
+    /// without downloading either image.
+    public static func selectedImage(_ data: Data) -> String? {
+        let delegate = PhotoDelegate()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        parser.parse()
+        return delegate.selected
+    }
+
+    private final class PhotoDelegate: NSObject, XMLParserDelegate {
+        var selected: String?
+        func parser(_ parser: XMLParser, didStartElement element: String,
+                    namespaceURI: String?, qualifiedName: String?,
+                    attributes: [String: String] = [:]) {
+            if element == "Photo", attributes["selected"] == "1", selected == nil {
+                selected = attributes["ratingKey"]
+            }
+        }
+    }
+
+    private final class Delegate: NSObject, XMLParserDelegate {
+        var attributes: [String: String]?
+        var tags: [String: [String]] = [:]
+        private var depth = 0
+
+        func parser(_ parser: XMLParser, didStartElement element: String,
+                    namespaceURI: String?, qualifiedName: String?,
+                    attributes found: [String: String] = [:]) {
+            depth += 1
+            if depth == 2 && attributes == nil {
+                attributes = found
+            } else if depth == 3, MetadataDetailParser.tagKinds.contains(element),
+                      let tag = found["tag"] {
+                tags[element.lowercased(), default: []].append(tag)
+            }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement element: String,
+                    namespaceURI: String?, qualifiedName: String?) {
+            depth -= 1
         }
     }
 }

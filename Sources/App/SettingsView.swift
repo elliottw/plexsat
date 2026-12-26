@@ -59,6 +59,15 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Match titles, tags and artwork to the canonical server",
+                       isOn: $model.config.syncsMetadata)
+                Text("Edits made there are copied here and locked. Nothing is "
+                     + "copied the other way, and how tracks are grouped into "
+                     + "albums is not changed.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 Toggle("Rescan Plex here after files change",
                        isOn: $model.config.scansAfterChanges)
                 Text("Only when plexsat moves the files, and only straight after "

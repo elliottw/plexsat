@@ -95,6 +95,9 @@ final class AppModel {
     private var ticker: Task<Void, Never>?
     private var fileTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
+    private var libraryTask: Task<Void, Never>?
+    /// What the last pass over titles, tags and artwork did.
+    private(set) var lastMetadata: MetadataReport?
     private var activeEngine: SyncEngine?
     private var stopRequested = false
     // Decisions about held deletions, applied at the start of the next pass.
@@ -269,17 +272,49 @@ final class AppModel {
             try? await model.journal.prune()
             model.lastReport = report
             model.lastReconcile = Date()
-            if model.config.matchesLibraryDates {
-                let dates = try await reconciler.matchDates()
-                if dates.changed > 0 {
-                    Log.write("dates: \(dates.changed) of \(dates.compared) set to the "
-                              + "canonical server's date added")
-                }
-            }
+            model.describeLibrary(like: reconciler)
             if report.queuedUp > 0 || report.appliedDown > 0 {
                 Log.write("watch state: \(report.queuedUp) queued up, "
                           + "\(report.appliedDown) applied here (\(sent))")
             }
+        }
+    }
+
+    /// Make the library here read like the canonical one: date added, titles,
+    /// tags, artwork. Its own task, because the first pass reads thousands of
+    /// entries and watch state must not queue behind it.
+    private func describeLibrary(like reconciler: Reconciler) {
+        guard libraryTask == nil,
+              config.matchesLibraryDates || config.syncsMetadata else { return }
+        let config = self.config
+        let excluded = Set(config.metadataExcludedSections)
+        libraryTask = Task { [weak self] in
+            do {
+                if config.matchesLibraryDates {
+                    let dated = Reconciler(canonical: reconciler.canonical, local: reconciler.local,
+                                           canonicalRoots: reconciler.canonicalRoots,
+                                           localRoots: reconciler.localRoots,
+                                           excludedSections: excluded)
+                    let dates = try await dated.matchDates()
+                    if dates.changed > 0 {
+                        Log.write("dates: \(dates.changed) of \(dates.compared) set to the "
+                                  + "canonical server's date added")
+                    }
+                }
+                if config.syncsMetadata {
+                    let sync = MetadataSync(canonical: reconciler.canonical, local: reconciler.local,
+                                            canonicalRoots: reconciler.canonicalRoots,
+                                            localRoots: reconciler.localRoots,
+                                            excludedSections: excluded,
+                                            cacheURL: ConfigStore.metadataCacheURL)
+                    let report = try await sync.run()
+                    if report.changed > 0 { Log.write("metadata: \(report.describing)") }
+                    self?.lastMetadata = report
+                }
+            } catch {
+                Log.write("library details: \(Self.readable(error))")
+            }
+            self?.libraryTask = nil
         }
     }
 

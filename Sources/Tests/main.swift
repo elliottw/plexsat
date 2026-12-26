@@ -440,6 +440,65 @@ do {
           "an entry already in step is left alone (earliest of two copies)")
 }
 
+section("MetadataSync")
+do {
+    func leaf(_ key: String, guid: String?, file: String, parent: String, grand: String = "g",
+              title: String = "t") -> LibraryEntry {
+        var a = ["ratingKey": key, "parentRatingKey": parent, "grandparentRatingKey": grand,
+                 "title": title]
+        if let guid { a["guid"] = guid }
+        return LibraryEntry(attributes: a, files: [file])
+    }
+    let canonical = [
+        leaf("c1", guid: "local://c1", file: "/home/media/plex/a/1.flac", parent: "CA"),
+        leaf("c2", guid: "local://c2", file: "/home/media/plex/a/2.flac", parent: "CA"),
+        leaf("c3", guid: "plex://track/x", file: "/elsewhere/3.flac", parent: "CB"),
+        leaf("c4", guid: "plex://track/dup", file: "/elsewhere/4.flac", parent: "CC"),
+        leaf("c5", guid: "plex://track/dup", file: "/elsewhere/5.flac", parent: "CD"),
+        leaf("c6", guid: "local://c6", file: "/home/media/plex/b/6.flac", parent: "CE"),
+        leaf("c7", guid: "local://c7", file: "/home/media/plex/b/7.flac", parent: "CF"),
+    ]
+    let local = [
+        leaf("l1", guid: "local://c2", file: "/Volumes/plex/a/1.flac", parent: "LA"),
+        leaf("l2", guid: "local://l2", file: "/Volumes/plex/a/2.flac", parent: "LA"),
+        leaf("l3", guid: "plex://track/x", file: "/Volumes/plex/moved/3.flac", parent: "LB"),
+        leaf("l4", guid: "plex://track/dup", file: "/Volumes/plex/moved/4.flac", parent: "LC"),
+        leaf("l6", guid: "local://l6", file: "/Volumes/plex/b/6.flac", parent: "LE"),
+        leaf("l7", guid: "local://l7", file: "/Volumes/plex/b/7.flac", parent: "LE"),
+    ]
+    let pairs = MetadataSync.pairLeaves(local: local, canonical: canonical,
+                                        localRoots: ["/Volumes/plex"],
+                                        canonicalRoots: ["/home/media/plex"])
+    checkEqual(pairs.map { $0.local.ratingKey + "=" + $0.canonical.ratingKey },
+               ["l1=c1", "l2=c2", "l3=c3", "l6=c6", "l7=c7"],
+               "paired by path, then by an identifier that names one item on each side")
+    let parents = MetadataSync.pairParents(of: pairs, attribute: "parentRatingKey")
+    checkEqual(parents.pairs, ["LA": "CA", "LB": "CB"], "containers are paired through their contents")
+    checkEqual(parents.regrouped, 1, "an album split in two upstream has no single counterpart")
+
+    let edits = MetadataSync.fieldEdits(
+        local: ["title": "Old", "summary": "kept", "year": "1999", "studio": "Here"],
+        canonical: ["title": "New + Improved", "summary": "kept", "year": "", "titleSort": "Improved"])
+    checkEqual(edits, ["title.value": "New + Improved", "title.locked": "1",
+                       "titleSort.value": "Improved", "titleSort.locked": "1"],
+               "differing fields are copied and locked; blanks upstream change nothing")
+
+    checkEqual(MetadataSync.tagEdits(kind: "genre", local: ["Rock", "Pop"], canonical: ["Pop", "Rock"]) == nil,
+               true, "the same tags in another order need no edit")
+    checkEqual(MetadataSync.tagEdits(kind: "genre", local: ["Rock", "Pop"], canonical: ["Rock", "Jazz", "Dub"]),
+               ["genre.locked": "1", "genre[0].tag.tag": "Jazz", "genre[1].tag.tag": "Dub",
+                "genre[].tag.tag-": "Pop"], "missing tags are added and extra ones removed")
+
+    let xml = Data("""
+    <MediaContainer size="1"><Directory ratingKey="9" title="An Album" thumb="/t/1">
+      <Genre tag="Jazz"/><Genre tag="Dub"/><Mood tag="Calm"/><Image type="coverPoster" tag="no"/>
+    </Directory></MediaContainer>
+    """.utf8)
+    let detail = MetadataDetailParser.parse(xml)
+    checkEqual(detail?.attributes["title"], "An Album", "an item read in full keeps its attributes")
+    checkEqual(detail?.tags, ["genre": ["Jazz", "Dub"], "mood": ["Calm"]], "and its tags, by kind")
+}
+
 section("LocalScanner")
 do {
     // A real folder, because the bug this guards against lived in how the

@@ -40,13 +40,18 @@ public struct PlexClient: Sendable {
         // straight to Plex rather than through anything that logs URLs.
         comps.queryItems = (query.map { URLQueryItem(name: $0.key, value: $0.value) }
                             + [URLQueryItem(name: "X-Plex-Token", value: token)])
+        // URLComponents leaves "+" alone and Plex reads it as a space, which
+        // would quietly rewrite any title that contains one.
+        comps.percentEncodedQuery = comps.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         return comps.url!
     }
 
     private func get(_ path: String, _ query: [String: String] = [:],
-                     method: String = "GET") async throws -> Data {
+                     method: String = "GET", body: Data? = nil) async throws -> Data {
         var req = URLRequest(url: url(path, query))
         req.httpMethod = method
+        req.httpBody = body
         req.timeoutInterval = 120
         req.setValue("plexsat", forHTTPHeaderField: "X-Plex-Product")
         let (data, response) = try await session.data(for: req)
@@ -120,7 +125,44 @@ public struct PlexClient: Sendable {
         return MediaContainerParser.parse(data).datedEntries()
     }
 
+    public func libraryEntries(inSection section: Section, type: Int) async throws -> [LibraryEntry] {
+        let data = try await get("library/sections/\(section.key)/all", ["type": String(type)])
+        return MediaContainerParser.parse(data).libraryEntries()
+    }
+
+    /// One item in full, with its tags.
+    public func detail(ratingKey: String) async throws
+        -> (attributes: [String: String], tags: [String: [String]])? {
+        MetadataDetailParser.parse(try await get("library/metadata/\(ratingKey)"))
+    }
+
+    /// The bytes of an image the server refers to by path, such as an item's
+    /// `thumb` or `art`.
+    public func image(path: String) async throws -> Data {
+        try await get(path)
+    }
+
+    /// The name of the poster or background currently chosen for an item.
+    public func selectedImage(_ artwork: Artwork, ratingKey: String) async throws -> String? {
+        MetadataDetailParser.selectedImage(
+            try await get("library/metadata/\(ratingKey)/\(artwork.rawValue)"))
+    }
+
     // MARK: - Writes
+
+    /// Edit an item's descriptive fields. Keys are Plex's own, for example
+    /// `title.value` and `title.locked`.
+    public func edit(ratingKey: String, _ fields: [String: String]) async throws {
+        _ = try await get("library/metadata/\(ratingKey)", fields, method: "PUT")
+    }
+
+    public enum Artwork: String, Sendable { case poster = "posters", background = "arts" }
+
+    /// Give an item this image as its poster or background, and select it.
+    public func upload(_ artwork: Artwork, ratingKey: String, image: Data) async throws {
+        _ = try await get("library/metadata/\(ratingKey)/\(artwork.rawValue)",
+                          method: "POST", body: image)
+    }
 
     /// Ask the server to rescan every library for added and removed files.
     public func refreshLibraries() async throws {

@@ -57,9 +57,32 @@ enum ReconcileCommand {
         let journal = Journal(url: journalURL)
         defer { if dry { try? FileManager.default.removeItem(at: journalURL) } }
 
+        let describing = Reconciler(
+            canonical: reconciler.canonical, local: reconciler.local,
+            canonicalRoots: [config.canonicalRoot], localRoots: [config.localRoot],
+            excludedSections: Set(config.metadataExcludedSections))
+
+        if CommandLine.arguments.contains("--metadata") {
+            do {
+                let sync = MetadataSync(
+                    canonical: reconciler.canonical, local: reconciler.local,
+                    canonicalRoots: [config.canonicalRoot], localRoots: [config.localRoot],
+                    excludedSections: Set(config.metadataExcludedSections),
+                    cacheURL: dry ? FileManager.default.temporaryDirectory
+                        .appendingPathComponent("plexsat-dry-seen.json") : ConfigStore.metadataCacheURL)
+                let report = try await sync.run(dryRun: dry)
+                print("  \(report.describing)\(dry ? "  (dry run)" : "")")
+                for line in report.examples { print("    e.g. \(line)") }
+                return 0
+            } catch {
+                print("failed: \(AppErrorText.of(error))")
+                return 1
+            }
+        }
+
         if CommandLine.arguments.contains("--dates") {
             do {
-                let report = try await reconciler.matchDates(dryRun: dry)
+                let report = try await describing.matchDates(dryRun: dry)
                 print("  compared:  \(report.compared)")
                 print("  \(dry ? "would set:" : "set:      ") \(report.changed)")
                 for title in report.examples { print("    e.g. \(title)") }

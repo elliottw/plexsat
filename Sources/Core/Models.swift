@@ -98,3 +98,17 @@ public enum FetchOrder: String, Codable, Sendable, CaseIterable {
         }
     }
 }
+
+/// A library entry as Plex describes it, attribute for attribute.
+public struct LibraryEntry: Sendable, Equatable {
+    public let attributes: [String: String]
+    public let files: [String]
+
+    public init(attributes: [String: String], files: [String] = []) {
+        self.attributes = attributes
+        self.files = files
+    }
+
+    public var ratingKey: String { attributes["ratingKey"] ?? "" }
+    public var title: String { attributes["title"] ?? "(untitled)" }
+}

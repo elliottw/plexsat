@@ -56,6 +56,15 @@ public struct Config: Codable, Sendable, Equatable {
     /// Whether the Plex server here is asked to rescan after files change.
     public var scansAfterChanges: Bool
 
+    /// Whether titles, tags and artwork here are made to match the canonical
+    /// server's.
+    public var syncsMetadata: Bool
+
+    /// Libraries left out of that, and of date matching. Separate from
+    /// `excludedSections`: not caring where you are in an album is no reason
+    /// to want its cover wrong.
+    public var metadataExcludedSections: [String]
+
     public static let `default` = Config(
         canonicalBaseURL: nil,
         localBaseURL: URL(string: "http://127.0.0.1:32400")!,
@@ -75,7 +84,8 @@ public struct Config: Codable, Sendable, Equatable {
                 localVolume: VolumeIdentity? = nil, mirrorsDeletions: Bool = false,
                 deletionTripwire: Int = 20, keepsTrash: Bool = false,
                 passBudgetGB: Int = 20, fetchOrder: FetchOrder = .newestFirst,
-                matchesLibraryDates: Bool = true, scansAfterChanges: Bool = true) {
+                matchesLibraryDates: Bool = true, scansAfterChanges: Bool = true,
+                syncsMetadata: Bool = true, metadataExcludedSections: [String] = []) {
         self.canonicalBaseURL = canonicalBaseURL
         self.localBaseURL = localBaseURL
         self.canonicalRoot = canonicalRoot
@@ -93,6 +103,8 @@ public struct Config: Codable, Sendable, Equatable {
         self.fetchOrder = fetchOrder
         self.matchesLibraryDates = matchesLibraryDates
         self.scansAfterChanges = scansAfterChanges
+        self.syncsMetadata = syncsMetadata
+        self.metadataExcludedSections = metadataExcludedSections
     }
 
     /// Decoded by hand so that a settings file written by an older version,
@@ -122,6 +134,8 @@ public struct Config: Codable, Sendable, Equatable {
         fetchOrder = (try? c.decodeIfPresent(FetchOrder.self, forKey: .fetchOrder)) ?? .newestFirst
         matchesLibraryDates = try c.decodeIfPresent(Bool.self, forKey: .matchesLibraryDates) ?? true
         scansAfterChanges = try c.decodeIfPresent(Bool.self, forKey: .scansAfterChanges) ?? true
+        syncsMetadata = try c.decodeIfPresent(Bool.self, forKey: .syncsMetadata) ?? true
+        metadataExcludedSections = try c.decodeIfPresent([String].self, forKey: .metadataExcludedSections) ?? []
     }
 
     /// What still has to be filled in before plexsat can do anything.
@@ -145,6 +159,7 @@ public enum ConfigStore {
     public static var configURL: URL { directory.appendingPathComponent("config.json") }
     public static var journalURL: URL { directory.appendingPathComponent("journal.json") }
     public static var manifestURL: URL { directory.appendingPathComponent("manifest.json") }
+    public static var metadataCacheURL: URL { directory.appendingPathComponent("metadata-seen.json") }
     public static var logURL: URL {
         FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/plexsat.log")
