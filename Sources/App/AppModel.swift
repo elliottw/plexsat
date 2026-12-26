@@ -96,6 +96,9 @@ final class AppModel {
     private var fileTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
     private var libraryTask: Task<Void, Never>?
+    private var mirrorTask: Task<Void, Never>?
+    /// What the library copy is doing, while it runs; what it did, after.
+    private(set) var mirrorStatus: String?
     /// What the last pass over titles, tags and artwork did.
     private(set) var lastMetadata: MetadataReport?
     private var activeEngine: SyncEngine?
@@ -284,7 +287,8 @@ final class AppModel {
     /// tags, artwork. Its own task, because the first pass reads thousands of
     /// entries and watch state must not queue behind it.
     private func describeLibrary(like reconciler: Reconciler) {
-        guard libraryTask == nil,
+        // A copied library already reads like the canonical one.
+        guard libraryTask == nil, !config.mirrorsDatabase,
               config.matchesLibraryDates || config.syncsMetadata else { return }
         let config = self.config
         let excluded = Set(config.metadataExcludedSections)
@@ -412,6 +416,54 @@ final class AppModel {
     func syncEverythingNow() {
         syncFilesNow()
         reconcileNow()
+        if config.mirrorsDatabase,
+           MirrorSchedule.isDue(now: Date(), last: Self.lastMirror, hour: config.databaseMirrorHour) {
+            copyLibraryNow()
+        }
+    }
+
+    // MARK: - Library copy
+
+    private static var lastMirror: Date? {
+        (try? FileManager.default.attributesOfItem(atPath: ConfigStore.mirrorStampURL.path))?[.modificationDate] as? Date
+    }
+
+    /// Replace the Plex library here with the canonical server's.
+    func copyLibraryNow() {
+        guard mirrorTask == nil, let remote = config.remote else { return }
+        let config = self.config
+        mirrorTask = Task { [weak self] in
+            defer { self?.mirrorTask = nil }
+            guard let self, let (canonical, local) = await self.clients(),
+                  let rsync = try? SyncEngine.bundledRsync() else { return }
+            var mirror = DatabaseMirror(rsync: rsync, remote: remote,
+                                        canonicalRoot: config.canonicalRoot, localRoot: config.localRoot,
+                                        canonical: canonical, local: local,
+                                        cacheDirectory: ConfigStore.mirrorCacheURL)
+            mirror.copiesArtwork = config.mirrorsArtwork
+            do {
+                let report = try await mirror.run(
+                    progress: { text in Task { @MainActor [weak self] in self?.mirrorStatus = text } },
+                    beforeSwap: { [weak self] in
+                        // Anything watched here goes up first: the copy
+                        // replaces this server's own record of it.
+                        guard let self, let reconciler = await self.reconciler() else { return }
+                        _ = try? await reconciler.reconcile(journal: self.journal)
+                        _ = try? await reconciler.flush(journal: self.journal)
+                    })
+                FileManager.default.createFile(atPath: ConfigStore.mirrorStampURL.path, contents: Data())
+                try? FileManager.default.setAttributes([.modificationDate: Date()],
+                                                       ofItemAtPath: ConfigStore.mirrorStampURL.path)
+                // Its entries are keyed by ids that no longer exist.
+                try? FileManager.default.removeItem(at: ConfigStore.metadataCacheURL)
+                Log.write(report.describing)
+                self.mirrorStatus = report.describing
+            } catch {
+                let message = Self.readable(error)
+                Log.write("library copy: \(message)")
+                self.mirrorStatus = message
+            }
+        }
     }
 
     /// The held deletions made here are right: remove them from the canonical

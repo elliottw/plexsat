@@ -65,6 +65,15 @@ public struct Config: Codable, Sendable, Equatable {
     /// to want its cover wrong.
     public var metadataExcludedSections: [String]
 
+    /// Whether the whole Plex library here is replaced, once a day, with a
+    /// copy of the canonical server's. Carries what field-by-field matching
+    /// cannot: how albums are grouped, playlists, collections.
+    public var mirrorsDatabase = false
+    /// The hour of the day, local time, from which that copy may run.
+    public var databaseMirrorHour = 4
+    /// Whether the canonical server's artwork folder comes down with it.
+    public var mirrorsArtwork = true
+
     public static let `default` = Config(
         canonicalBaseURL: nil,
         localBaseURL: URL(string: "http://127.0.0.1:32400")!,
@@ -136,6 +145,9 @@ public struct Config: Codable, Sendable, Equatable {
         scansAfterChanges = try c.decodeIfPresent(Bool.self, forKey: .scansAfterChanges) ?? true
         syncsMetadata = try c.decodeIfPresent(Bool.self, forKey: .syncsMetadata) ?? true
         metadataExcludedSections = try c.decodeIfPresent([String].self, forKey: .metadataExcludedSections) ?? []
+        mirrorsDatabase = try c.decodeIfPresent(Bool.self, forKey: .mirrorsDatabase) ?? false
+        databaseMirrorHour = try c.decodeIfPresent(Int.self, forKey: .databaseMirrorHour) ?? 4
+        mirrorsArtwork = try c.decodeIfPresent(Bool.self, forKey: .mirrorsArtwork) ?? true
     }
 
     /// What still has to be filled in before plexsat can do anything.
@@ -160,6 +172,8 @@ public enum ConfigStore {
     public static var journalURL: URL { directory.appendingPathComponent("journal.json") }
     public static var manifestURL: URL { directory.appendingPathComponent("manifest.json") }
     public static var metadataCacheURL: URL { directory.appendingPathComponent("metadata-seen.json") }
+    public static var mirrorCacheURL: URL { directory.appendingPathComponent("library-copy") }
+    public static var mirrorStampURL: URL { directory.appendingPathComponent("library-copy-last") }
     public static var logURL: URL {
         FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Logs/plexsat.log")

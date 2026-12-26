@@ -553,6 +553,65 @@ do {
     checkEqual(config?.deletionTripwire, 20, "the tripwire has a default")
 }
 
+// MARK: - Library copy
+
+section("DatabaseMirror")
+do {
+    check(DatabaseMirror.canOpen(local: "1.43.6.11212-fa660d0cd", canonical: "1.43.5.11079-b3b13e506"),
+          "a newer Plex here can open an older library")
+    check(DatabaseMirror.canOpen(local: "1.43.5.1-a", canonical: "1.43.5.1-b"), "the same version can")
+    check(!DatabaseMirror.canOpen(local: "1.43.5.11079-x", canonical: "1.43.6.1-y"),
+          "an older Plex here must not be handed a newer library")
+    check(!DatabaseMirror.canOpen(local: "1.9.0", canonical: "1.10.0"), "versions compare as numbers, not text")
+
+    let script = DatabaseMirror.snapshotScript(dataDirectory: nil)
+    check(!script.contains("rm "), "the script run on the canonical server deletes nothing")
+    check(script.contains("mode=ro"), "and opens the live library read-only")
+
+    // The rewrite, applied to a real database.
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("plexsat-mirror-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let db = dir.appendingPathComponent("t.db").path
+    func sql(_ text: String) -> String {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        p.arguments = [db, text]
+        let out = Pipe(); p.standardOutput = out; p.standardError = Pipe()
+        try? p.run(); p.waitUntilExit()
+        return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    _ = sql("""
+        CREATE TABLE section_locations(root_path TEXT);
+        CREATE TABLE media_parts(file TEXT);
+        CREATE TABLE media_streams(url TEXT);
+        INSERT INTO section_locations VALUES ('/home/u/plex/video/shows'), ('/home/u/plex'), ('/home/u/plex2/x');
+        INSERT INTO media_parts VALUES ('/home/u/plex/a/It''s /home/u/plex/ twice.mkv'), ('/home/u/plexother/b.mkv'), (''), ('/elsewhere/c.mkv');
+        INSERT INTO media_streams VALUES ('file:///home/u/plex/a/s.srt'), ('https://example.com/home/u/plex/s.srt'), (NULL);
+        """)
+    _ = sql(DatabaseMirror.rewriteSQL(from: "/home/u/plex/", to: "/Volumes/it's here"))
+    checkEqual(sql("SELECT group_concat(root_path, '|') FROM section_locations;"),
+               "/Volumes/it's here/video/shows|/Volumes/it's here|/home/u/plex2/x",
+               "library folders move; a folder that only shares a prefix does not")
+    checkEqual(sql("SELECT group_concat(file, '|') FROM media_parts;"),
+               "/Volumes/it's here/a/It's /home/u/plex/ twice.mkv|/home/u/plexother/b.mkv||/elsewhere/c.mkv",
+               "only the leading folder of a file path is replaced")
+    checkEqual(sql("SELECT group_concat(coalesce(url, 'null'), '|') FROM media_streams;"),
+               "file:///Volumes/it's here/a/s.srt|https://example.com/home/u/plex/s.srt|null",
+               "subtitle links move; web links are left alone")
+}
+
+section("MirrorSchedule.isDue")
+do {
+    var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+    func at(_ d: Int, _ h: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h))! }
+    check(!MirrorSchedule.isDue(now: at(26, 3), last: nil, hour: 4, calendar: cal), "not before the hour")
+    check(MirrorSchedule.isDue(now: at(26, 4), last: nil, hour: 4, calendar: cal), "due when it has never run")
+    check(!MirrorSchedule.isDue(now: at(26, 23), last: at(26, 4), hour: 4, calendar: cal), "once a day only")
+    check(MirrorSchedule.isDue(now: at(27, 9), last: at(26, 4), hour: 4, calendar: cal), "due again the next day")
+    check(!MirrorSchedule.isDue(now: at(27, 2), last: at(26, 4), hour: 4, calendar: cal), "but not before the hour")
+}
+
 print("\n\(checks - failures)/\(checks) checks passed")
 if failures > 0 {
     print("\(failures) FAILED")

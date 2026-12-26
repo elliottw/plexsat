@@ -68,6 +68,19 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Copy the whole library from the canonical server once a day",
+                       isOn: $model.config.mirrorsDatabase)
+                Text("Replaces Plex's library here with the canonical one, so albums, playlists and collections are grouped identically. Plex here restarts for a minute or two. Replaces the two matching options above.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if model.config.mirrorsDatabase {
+                    Stepper("Not before \(model.config.databaseMirrorHour):00",
+                            value: $model.config.databaseMirrorHour, in: 0...23)
+                    Toggle("Bring the artwork too", isOn: $model.config.mirrorsArtwork)
+                    Button("Copy the library now") { model.copyLibraryNow() }
+                    if let status = model.mirrorStatus {
+                        Text(status).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Toggle("Rescan Plex here after files change",
                        isOn: $model.config.scansAfterChanges)
                 Text("Only when plexsat moves the files, and only straight after "

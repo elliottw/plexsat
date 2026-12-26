@@ -69,6 +69,32 @@ public struct PlexClient: Sendable {
         return try await get(path, q)
     }
 
+    // MARK: - Server
+
+    /// Reads one attribute from XML or JSON, whichever the server sends.
+    static func attribute(_ name: String, in data: Data) -> String? {
+        let text = String(decoding: data, as: UTF8.self)
+        let pattern = "\\b" + name + "\"?\\s*[:=]\\s*\"?([^\",\\s}>]+)"
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let r = Range(m.range(at: 1), in: text) else { return nil }
+        return String(text[r])
+    }
+
+    public func identity() async throws -> (machineIdentifier: String, version: String) {
+        let data = try await get("identity")
+        guard let id = Self.attribute("machineIdentifier", in: data),
+              let version = Self.attribute("version", in: data) else {
+            throw PlexError.badStatus(0, "identity")
+        }
+        return (id, version)
+    }
+
+    /// How many things are being played from this server right now.
+    public func activeSessions() async throws -> Int {
+        Int(Self.attribute("size", in: try await get("status/sessions")) ?? "0") ?? 0
+    }
+
     // MARK: - Reads
 
     public func sections() async throws -> [Section] {

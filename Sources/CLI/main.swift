@@ -16,6 +16,10 @@ if CommandLine.arguments.contains("reconcile") {
     exit(status)
 }
 
+if CommandLine.arguments.contains("copy-library") {
+    exit(await MirrorCommand.run(dry: CommandLine.arguments.contains("--dry")))
+}
+
 if CommandLine.arguments.contains("files") {
     exit(await FilesCommand.run(arguments: CommandLine.arguments))
 }

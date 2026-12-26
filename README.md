@@ -141,3 +141,36 @@ day. Two things follow from taking that as the normal state:
 
 `plexsat-probe files --dry` prints what a pass would do without changing
 anything. The app records what it did in `~/Library/Logs/plexsat.log`.
+
+## Copying the whole library
+
+Matching titles, tags and artwork one field at a time cannot carry everything.
+How albums were merged, split or re-matched, and playlists and collections,
+live only in Plex's database. With "Copy the whole library from the canonical
+server once a day" switched on (Settings → Servers), plexsat replaces the Plex
+library here with a copy of the canonical one:
+
+1. It takes a snapshot on the canonical server with Plex's own SQLite, while
+   that server keeps running, and fetches it. Later runs send only what changed.
+2. It rewrites the file paths to this drive, runs an integrity check, and
+   confirms that a sample of the files the library names exist here.
+3. It brings down the canonical server's artwork folder. Nothing here is
+   deleted.
+4. It sends up anything watched here, stops Plex here, swaps the library in,
+   and starts Plex again. The previous library is kept beside it as
+   `Databases.plexsat-previous`.
+5. If Plex does not answer, answers as a different server, or has no
+   libraries, the previous library is put back.
+
+It will not run while something is playing here, or when Plex here is older
+than the canonical server: Plex upgrades an older library on start but cannot
+open a newer one.
+
+Plex does not support moving a library between operating systems. This works
+because the server's identity lives in its preferences, not in the library,
+but it is the least conventional thing plexsat does. The canonical server must
+be Linux, with Plex running as the user plexsat connects as. Edits made in
+Plex here are lost at the next copy, by design: the canonical server is the
+one to edit.
+
+`plexsat-probe copy-library --dry` does steps 1 and 2 and stops.
