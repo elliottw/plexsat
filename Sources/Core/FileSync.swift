@@ -66,11 +66,13 @@ public struct FileSync: Sendable {
     public let tripwire: Int
     public let keepsTrash: Bool
     public let passBudget: Int64
+    public let fetchOrder: FetchOrder
     public let excludedNames: Set<String>
 
     public init(rsync: URL, remote: RemoteSpec, localRoot: String, pinned: VolumeIdentity,
                 manifestURL: URL, mirrorsDeletions: Bool, tripwire: Int,
                 keepsTrash: Bool = false, passBudget: Int64 = 20 << 30,
+                fetchOrder: FetchOrder = .newestFirst,
                 excludes: [String]) {
         let all = Array(Set(excludes + Self.internalExcludes)).sorted()
         self.engine = SyncEngine(rsync: rsync, remote: remote, excludes: all)
@@ -81,6 +83,7 @@ public struct FileSync: Sendable {
         self.tripwire = max(0, tripwire)
         self.keepsTrash = keepsTrash
         self.passBudget = max(1, passBudget)
+        self.fetchOrder = fetchOrder
         self.excludedNames = Set(all)
     }
 
@@ -155,18 +158,28 @@ public struct FileSync: Sendable {
         return (attrs?[.size] as? NSNumber)?.int64Value
     }
 
-    /// What one pass fetches: the most recently modified files first, until
-    /// the budget is spent. Always at least one file, so a single file larger
-    /// than the budget still gets through.
+    /// What one pass fetches: files in the chosen order until the budget is
+    /// spent. Always at least one file, so a single file larger than the
+    /// budget still gets through.
     public static func choose(from pull: [String], sizes: [String: Int64],
-                              modified: [String: String], budget: Int64) -> [String] {
-        let newestFirst = pull.sorted {
-            let a = modified[$0] ?? "", b = modified[$1] ?? ""
-            return a == b ? $0 < $1 : a > b
+                              modified: [String: String], budget: Int64,
+                              order: FetchOrder = .newestFirst) -> [String] {
+        let ordered = pull.sorted { a, b in
+            switch order {
+            case .newestFirst, .oldestFirst:
+                let x = modified[a] ?? "", y = modified[b] ?? ""
+                if x != y { return order == .newestFirst ? x > y : x < y }
+            case .smallestFirst:
+                let x = sizes[a] ?? 0, y = sizes[b] ?? 0
+                if x != y { return x < y }
+            case .alphabetical:
+                break
+            }
+            return a < b
         }
         var chosen: [String] = []
         var spent: Int64 = 0
-        for path in newestFirst {
+        for path in ordered {
             let size = sizes[path] ?? 0
             if !chosen.isEmpty && spent + size > budget { break }
             chosen.append(path)
@@ -213,7 +226,8 @@ public struct FileSync: Sendable {
         // or fetch, and stop if the two disagree: a scan that overlooks files
         // that are there would otherwise turn into deletions.
         let chosen = Self.choose(from: plan.pull, sizes: snap.remote,
-                                 modified: snap.modified, budget: passBudget)
+                                 modified: snap.modified, budget: passBudget,
+                                 order: fetchOrder)
         for path in plan.deletedLocally + chosen where snap.local[path] == nil {
             if localSize(path) != nil {
                 throw SyncError.scanFailed(

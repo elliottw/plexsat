@@ -47,6 +47,15 @@ public struct Config: Codable, Sendable, Equatable {
     /// newer arrivals.
     public var passBudgetGB: Int
 
+    /// Which outstanding files a pass takes first.
+    public var fetchOrder: FetchOrder
+
+    /// Whether items here take the canonical server's "date added".
+    public var matchesLibraryDates: Bool
+
+    /// Whether the Plex server here is asked to rescan after files change.
+    public var scansAfterChanges: Bool
+
     public static let `default` = Config(
         canonicalBaseURL: nil,
         localBaseURL: URL(string: "http://127.0.0.1:32400")!,
@@ -65,7 +74,8 @@ public struct Config: Codable, Sendable, Equatable {
                 excludedPaths: [String], syncIntervalMinutes: Int, managesFiles: Bool,
                 localVolume: VolumeIdentity? = nil, mirrorsDeletions: Bool = false,
                 deletionTripwire: Int = 20, keepsTrash: Bool = false,
-                passBudgetGB: Int = 20) {
+                passBudgetGB: Int = 20, fetchOrder: FetchOrder = .newestFirst,
+                matchesLibraryDates: Bool = true, scansAfterChanges: Bool = true) {
         self.canonicalBaseURL = canonicalBaseURL
         self.localBaseURL = localBaseURL
         self.canonicalRoot = canonicalRoot
@@ -80,6 +90,9 @@ public struct Config: Codable, Sendable, Equatable {
         self.deletionTripwire = deletionTripwire
         self.keepsTrash = keepsTrash
         self.passBudgetGB = passBudgetGB
+        self.fetchOrder = fetchOrder
+        self.matchesLibraryDates = matchesLibraryDates
+        self.scansAfterChanges = scansAfterChanges
     }
 
     /// Decoded by hand so that a settings file written by an older version,
@@ -105,6 +118,10 @@ public struct Config: Codable, Sendable, Equatable {
             ?? d.deletionTripwire
         keepsTrash = try c.decodeIfPresent(Bool.self, forKey: .keepsTrash) ?? false
         passBudgetGB = try c.decodeIfPresent(Int.self, forKey: .passBudgetGB) ?? d.passBudgetGB
+        // An order this build does not know reads as the default.
+        fetchOrder = (try? c.decodeIfPresent(FetchOrder.self, forKey: .fetchOrder)) ?? .newestFirst
+        matchesLibraryDates = try c.decodeIfPresent(Bool.self, forKey: .matchesLibraryDates) ?? true
+        scansAfterChanges = try c.decodeIfPresent(Bool.self, forKey: .scansAfterChanges) ?? true
     }
 
     /// What still has to be filled in before plexsat can do anything.

@@ -76,6 +76,8 @@ enum FilesCommand {
                 keepsTrash: env("PLEXSAT_KEEP_TRASH").map { $0 == "1" } ?? config.keepsTrash,
                 passBudget: env("PLEXSAT_BUDGET_BYTES").flatMap { Int64($0) }
                     ?? Int64(max(1, config.passBudgetGB)) << 30,
+                fetchOrder: env("PLEXSAT_ORDER").flatMap(FetchOrder.init(rawValue:))
+                    ?? config.fetchOrder,
                 excludes: config.excludedPaths)
         } catch {
             return fail("\(error)")

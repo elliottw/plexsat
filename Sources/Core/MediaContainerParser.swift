@@ -52,6 +52,20 @@ public struct MediaContainerParser {
         }
     }
 
+    /// Everything in the container that has a rating key, whether Plex wrote
+    /// it as a playable item or as a folder-like `Directory` (shows, seasons,
+    /// albums).
+    public func datedEntries() -> [DatedEntry] {
+        let bags = directories.map { ($0, [String]()) } + rawItems.map { ($0.attributes, $0.files) }
+        return bags.compactMap { attributes, files in
+            guard let ratingKey = attributes["ratingKey"] else { return nil }
+            return DatedEntry(ratingKey: ratingKey, guid: attributes["guid"],
+                              title: attributes["title"] ?? "(untitled)",
+                              addedAt: attributes["addedAt"].flatMap(Int.init),
+                              files: files)
+        }
+    }
+
     private final class Delegate: NSObject, XMLParserDelegate {
         var directories: [[String: String]] = []
         var items: [RawItem] = []

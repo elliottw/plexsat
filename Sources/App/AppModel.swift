@@ -233,6 +233,7 @@ final class AppModel {
                         tripwire: config.deletionTripwire,
                         keepsTrash: config.keepsTrash,
                         passBudget: Int64(max(1, config.passBudgetGB)) << 30,
+                        fetchOrder: config.fetchOrder,
                         excludes: config.excludedPaths)
     }
 
@@ -268,6 +269,13 @@ final class AppModel {
             try? await model.journal.prune()
             model.lastReport = report
             model.lastReconcile = Date()
+            if model.config.matchesLibraryDates {
+                let dates = try await reconciler.matchDates()
+                if dates.changed > 0 {
+                    Log.write("dates: \(dates.changed) of \(dates.compared) set to the "
+                              + "canonical server's date added")
+                }
+            }
             if report.queuedUp > 0 || report.appliedDown > 0 {
                 Log.write("watch state: \(report.queuedUp) queued up, "
                           + "\(report.appliedDown) applied here (\(sent))")
@@ -314,6 +322,20 @@ final class AppModel {
             Log.write("files: \(outcome.describing)"
                 + (outcome.heldUp.isEmpty ? "" : " · \(outcome.heldUp.count) deletions here held")
                 + (outcome.heldDown.isEmpty ? "" : " · \(outcome.heldDown.count) canonical deletions held"))
+            // Plex here only learns of new and removed files by scanning. The
+            // pass has just confirmed the drive is attached, which matters:
+            // a scan with the drive missing would read as everything deleted.
+            if config.scansAfterChanges && (outcome.pulled > 0 || outcome.trashedLocally > 0) {
+                Task { [weak self] in
+                    guard let self, let clients = await self.clients() else { return }
+                    do {
+                        try await clients.local.refreshLibraries()
+                        Log.write("asked Plex here to rescan")
+                    } catch {
+                        Log.write("could not ask Plex here to rescan: \(Self.readable(error))")
+                    }
+                }
+            }
             // Keep going while there is a backlog and the pass made headway.
             return outcome.remainingFiles > 0 && outcome.pulled > 0 ? .more : .done
         } catch SyncError.cancelled {

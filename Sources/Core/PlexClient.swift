@@ -43,8 +43,10 @@ public struct PlexClient: Sendable {
         return comps.url!
     }
 
-    private func get(_ path: String, _ query: [String: String] = [:]) async throws -> Data {
+    private func get(_ path: String, _ query: [String: String] = [:],
+                     method: String = "GET") async throws -> Data {
         var req = URLRequest(url: url(path, query))
+        req.httpMethod = method
         req.timeoutInterval = 120
         req.setValue("plexsat", forHTTPHeaderField: "X-Plex-Product")
         let (data, response) = try await session.data(for: req)
@@ -102,7 +104,38 @@ public struct PlexClient: Sendable {
         MediaContainerParser.parse(try await get("library/onDeck")).items(defaultSectionKey: "")
     }
 
+    /// Plex's numeric item types for each level of a library that has its own
+    /// "date added".
+    public static func datedTypes(for kind: SectionKind) -> [Int] {
+        switch kind {
+        case .movie: return [1]
+        case .show: return [2, 3, 4]       // show, season, episode
+        case .artist: return [8, 9, 10]    // artist, album, track
+        case .photo: return []
+        }
+    }
+
+    public func datedEntries(inSection section: Section, type: Int) async throws -> [DatedEntry] {
+        let data = try await get("library/sections/\(section.key)/all", ["type": String(type)])
+        return MediaContainerParser.parse(data).datedEntries()
+    }
+
     // MARK: - Writes
+
+    /// Ask the server to rescan every library for added and removed files.
+    public func refreshLibraries() async throws {
+        _ = try await get("library/sections/all/refresh")
+    }
+
+    /// Set when an item was added, in Unix seconds. This is the field Plex
+    /// sorts "Recently Added" by; it is otherwise the moment this server
+    /// first scanned the file.
+    public func setAddedAt(section: Section, type: Int, ratingKey: String,
+                           addedAt: Int) async throws {
+        _ = try await get("library/sections/\(section.key)/all",
+                          ["type": String(type), "id": ratingKey,
+                           "addedAt.value": String(addedAt)], method: "PUT")
+    }
 
     /// Set a resume position, in milliseconds.
     public func setProgress(ratingKey: String, milliseconds: Int) async throws {

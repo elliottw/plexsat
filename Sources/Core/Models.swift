@@ -65,3 +65,36 @@ public struct Item: Sendable {
         self.state = state
     }
 }
+
+/// Anything in a library that carries a "date added": a film, a show, a
+/// season, an episode. Unlike `Item` it need not be playable.
+public struct DatedEntry: Sendable, Equatable {
+    public let ratingKey: String
+    public let guid: String?
+    public let title: String
+    public let addedAt: Int?
+    public let files: [String]
+
+    public init(ratingKey: String, guid: String?, title: String, addedAt: Int?,
+                files: [String] = []) {
+        self.ratingKey = ratingKey
+        self.guid = guid
+        self.title = title
+        self.addedAt = addedAt
+        self.files = files
+    }
+}
+
+/// The order in which outstanding files are fetched.
+public enum FetchOrder: String, Codable, Sendable, CaseIterable {
+    case newestFirst, oldestFirst, smallestFirst, alphabetical
+
+    public var label: String {
+        switch self {
+        case .newestFirst: return "Newest first"
+        case .oldestFirst: return "Oldest first"
+        case .smallestFirst: return "Smallest first"
+        case .alphabetical: return "By folder, A to Z"
+        }
+    }
+}

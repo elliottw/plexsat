@@ -98,6 +98,79 @@ public struct Reconciler: Sendable {
         return nil
     }
 
+    // MARK: - Date added
+
+    public struct DateReport: Sendable, Equatable {
+        public var compared = 0
+        public var changed = 0
+        public var examples: [String] = []
+    }
+
+    /// The name an entry goes by on both servers, for matching dates. Only
+    /// Plex's own identifiers are trusted: an agent that could not place an
+    /// item gives it a guid that means something on one server only.
+    public static func dateKey(for entry: DatedEntry, roots: [String]) -> String? {
+        if let guid = entry.guid, guid.hasPrefix("plex://") { return guid }
+        for file in entry.files {
+            if let rel = ItemIndex.relativePath(file, roots: roots) { return "path:" + rel }
+        }
+        return nil
+    }
+
+    /// Which local entries should take the canonical server's date.
+    public static func dateChanges(local: [DatedEntry], canonical: [DatedEntry],
+                            localRoots: [String], canonicalRoots: [String])
+        -> (compared: Int, changes: [(entry: DatedEntry, addedAt: Int)]) {
+        var wanted: [String: Int] = [:]
+        for entry in canonical {
+            guard let key = dateKey(for: entry, roots: canonicalRoots),
+                  let addedAt = entry.addedAt else { continue }
+            // One film in two folders: keep the earlier date, as Plex shows.
+            wanted[key] = min(wanted[key] ?? addedAt, addedAt)
+        }
+        var compared = 0
+        var changes: [(DatedEntry, Int)] = []
+        for entry in local {
+            guard let key = dateKey(for: entry, roots: localRoots),
+                  let addedAt = wanted[key] else { continue }
+            compared += 1
+            if entry.addedAt != addedAt { changes.append((entry, addedAt)) }
+        }
+        return (compared, changes)
+    }
+
+    /// Give everything here the canonical server's "date added", so that
+    /// Recently Added and date-sorted libraries read the same on both. A
+    /// satellite otherwise dates each item by when it happened to copy it.
+    public func matchDates(dryRun: Bool = false) async throws -> DateReport {
+        var report = DateReport()
+        let canonicalSections = try await sections(of: canonical)
+        for section in try await sections(of: local) {
+            let peers = canonicalSections.filter { $0.kind == section.kind }
+            for type in PlexClient.datedTypes(for: section.kind) {
+                var theirs: [DatedEntry] = []
+                for peer in peers {
+                    theirs += try await canonical.datedEntries(inSection: peer, type: type)
+                }
+                let mine = try await local.datedEntries(inSection: section, type: type)
+                let result = Self.dateChanges(local: mine, canonical: theirs,
+                                              localRoots: localRoots,
+                                              canonicalRoots: canonicalRoots)
+                report.compared += result.compared
+                for change in result.changes {
+                    if !dryRun {
+                        try await local.setAddedAt(section: section, type: type,
+                                                   ratingKey: change.entry.ratingKey,
+                                                   addedAt: change.addedAt)
+                    }
+                    report.changed += 1
+                    if report.examples.count < 5 { report.examples.append(change.entry.title) }
+                }
+            }
+        }
+        return report
+    }
+
     // MARK: - Running
 
     private func sections(of client: PlexClient) async throws -> [Section] {

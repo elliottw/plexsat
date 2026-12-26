@@ -57,6 +57,19 @@ enum ReconcileCommand {
         let journal = Journal(url: journalURL)
         defer { if dry { try? FileManager.default.removeItem(at: journalURL) } }
 
+        if CommandLine.arguments.contains("--dates") {
+            do {
+                let report = try await reconciler.matchDates(dryRun: dry)
+                print("  compared:  \(report.compared)")
+                print("  \(dry ? "would set:" : "set:      ") \(report.changed)")
+                for title in report.examples { print("    e.g. \(title)") }
+                return 0
+            } catch {
+                print("failed: \(AppErrorText.of(error))")
+                return 1
+            }
+        }
+
         do {
             try await journal.load()
             let before = await journal.pendingCount

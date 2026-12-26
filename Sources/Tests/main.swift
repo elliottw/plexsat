@@ -392,6 +392,54 @@ do {
                "nothing to fetch is nothing to choose")
 }
 
+section("FetchOrder")
+do {
+    let sizes: [String: Int64] = ["b/old.mkv": 30, "a/new.mkv": 20, "c/mid.mkv": 10]
+    let dates = ["b/old.mkv": "2020/01/01 00:00:00", "c/mid.mkv": "2026/06/01 00:00:00",
+                 "a/new.mkv": "2026/12/25 20:00:00"]
+    func order(_ o: FetchOrder) -> [String] {
+        FileSync.choose(from: Array(sizes.keys), sizes: sizes, modified: dates,
+                        budget: 1000, order: o)
+    }
+    checkEqual(order(.newestFirst), ["a/new.mkv", "c/mid.mkv", "b/old.mkv"], "newest first")
+    checkEqual(order(.oldestFirst), ["b/old.mkv", "c/mid.mkv", "a/new.mkv"], "oldest first")
+    checkEqual(order(.smallestFirst), ["c/mid.mkv", "a/new.mkv", "b/old.mkv"], "smallest first")
+    checkEqual(order(.alphabetical), ["a/new.mkv", "b/old.mkv", "c/mid.mkv"], "by folder")
+    let old = try? JSONDecoder().decode(Config.self, from: Data(#"{"fetchOrder":"sideways"}"#.utf8))
+    checkEqual(old?.fetchOrder, .newestFirst, "an unknown order falls back to the default")
+}
+
+section("Date added")
+do {
+    let roots = ["/home/media/plex"], here = ["/Volumes/plex"]
+    let canonical = [
+        DatedEntry(ratingKey: "1", guid: "plex://show/abc", title: "Show", addedAt: 100),
+        DatedEntry(ratingKey: "2", guid: "local://2", title: "Home video", addedAt: 200,
+                   files: ["/home/media/plex/home/clip.mp4"]),
+        DatedEntry(ratingKey: "3", guid: "plex://movie/dup", title: "Twice", addedAt: 900),
+        DatedEntry(ratingKey: "4", guid: "plex://movie/dup", title: "Twice", addedAt: 300),
+        DatedEntry(ratingKey: "5", guid: "local://9", title: "Unrelated", addedAt: 555),
+    ]
+    let local = [
+        DatedEntry(ratingKey: "71", guid: "plex://show/abc", title: "Show", addedAt: 999),
+        DatedEntry(ratingKey: "72", guid: "local://72", title: "Home video", addedAt: 999,
+                   files: ["/Volumes/plex/home/clip.mp4"]),
+        DatedEntry(ratingKey: "73", guid: "plex://movie/dup", title: "Twice", addedAt: 300),
+        DatedEntry(ratingKey: "9", guid: "local://9", title: "Other thing", addedAt: 1),
+        DatedEntry(ratingKey: "74", guid: "plex://movie/only-here", title: "Only here", addedAt: 5),
+    ]
+    let result = Reconciler.dateChanges(local: local, canonical: canonical,
+                                        localRoots: here, canonicalRoots: roots)
+    checkEqual(result.compared, 3, "three entries exist on both servers")
+    checkEqual(result.changes.map { $0.entry.ratingKey }, ["71", "72"],
+               "matched by Plex identity, else by file path")
+    checkEqual(result.changes.map { $0.addedAt }, [100, 200], "and given the canonical date")
+    check(!result.changes.contains { $0.entry.ratingKey == "9" },
+          "a server-local identifier never matches across servers")
+    check(!result.changes.contains { $0.entry.ratingKey == "73" },
+          "an entry already in step is left alone (earliest of two copies)")
+}
+
 section("LocalScanner")
 do {
     // A real folder, because the bug this guards against lived in how the

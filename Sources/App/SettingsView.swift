@@ -20,7 +20,7 @@ struct SettingsView: View {
             servers.tabItem { Label("Servers", systemImage: "server.rack") }
             files.tabItem { Label("Files", systemImage: "folder") }
         }
-        .frame(width: 480, height: 400)
+        .frame(width: 500, height: 560)
         .onAppear(perform: loadFields)
     }
 
@@ -46,6 +46,23 @@ struct SettingsView: View {
                                value: model.config.localBaseURL.absoluteString)
                 Text("plexsat reads watch state from the Plex server running here "
                      + "and mirrors it to the canonical one.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section("Library") {
+                Toggle("Match \"date added\" to the canonical server",
+                       isOn: $model.config.matchesLibraryDates)
+                Text("Recently Added and date-sorted libraries then read the same "
+                     + "here as there. Otherwise each item is dated by when this "
+                     + "machine happened to copy it.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                Toggle("Rescan Plex here after files change",
+                       isOn: $model.config.scansAfterChanges)
+                Text("Only when plexsat moves the files, and only straight after "
+                     + "a pass that found the library drive attached.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -98,24 +115,22 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
 
                 if model.config.managesFiles {
-                    Toggle("Mirror deletions", isOn: $model.config.mirrorsDeletions)
-                    Text(model.config.mirrorsDeletions
-                         ? "A file deleted on either side is removed from the other. "
-                         + "Only files plexsat has seen on both sides count, so a "
-                         + "half-finished download is never mistaken for a deletion."
-                         : "plexsat only adds files here. Deleting a file here does "
-                         + "not delete it on the canonical server, and it will be "
-                         + "fetched again.")
+                    Picker("Download order", selection: $model.config.fetchOrder) {
+                        ForEach(FetchOrder.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Stepper("Look again after every \(model.config.passBudgetGB) GB",
+                            value: $model.config.passBudgetGB, in: 1...500, step: 5)
+                    Text("plexsat fetches in batches of this size and re-reads the "
+                         + "server between them, so the order is applied to "
+                         + "whatever is outstanding at that moment.")
+                        .font(.caption).foregroundStyle(.secondary)
+
+                    Picker("When a file is deleted", selection: deletionMode) {
+                        ForEach(DeletionMode.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Text(deletionMode.wrappedValue.explanation)
                         .font(.caption).foregroundStyle(.secondary)
                     if model.config.mirrorsDeletions {
-                        Toggle("Keep removed files in .plexsat-trash",
-                               isOn: $model.config.keepsTrash)
-                        Text(model.config.keepsTrash
-                             ? "Removed files are moved aside and can be put back. "
-                             + "They take up space until you delete that folder."
-                             : "Removed files are erased, as when deleting in Plex. "
-                             + "Space is freed at once and there is no undo.")
-                            .font(.caption).foregroundStyle(.secondary)
                         Stepper("Ask before removing more than \(model.config.deletionTripwire) files",
                                 value: $model.config.deletionTripwire, in: 0...500, step: 5)
                     }
@@ -139,6 +154,49 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .onChange(of: [sshUser, sshHost, sshPath, sshIdentity]) { _, _ in saveRemote() }
         .onChange(of: model.config.managesFiles) { _, _ in saveRemote() }
+    }
+
+    // MARK: - Deletions
+
+    /// The two stored switches, shown as the one choice they amount to.
+    enum DeletionMode: CaseIterable {
+        case ignore, erase, trash
+
+        var label: String {
+            switch self {
+            case .ignore: return "Leave the other copy alone"
+            case .erase: return "Erase the other copy"
+            case .trash: return "Move the other copy to .plexsat-trash"
+            }
+        }
+
+        var explanation: String {
+            switch self {
+            case .ignore:
+                return "plexsat only adds files here. A file deleted here is not "
+                     + "deleted on the canonical server, and is fetched again."
+            case .erase:
+                return "As when deleting in Plex: space is freed at once and there "
+                     + "is no undo. Only files plexsat has seen on both sides "
+                     + "count, so an unfinished download is never taken for a "
+                     + "deletion."
+            case .trash:
+                return "The other copy is moved aside and can be put back. It "
+                     + "takes up space until you delete that folder yourself."
+            }
+        }
+    }
+
+    private var deletionMode: Binding<DeletionMode> {
+        Binding(
+            get: {
+                guard model.config.mirrorsDeletions else { return .ignore }
+                return model.config.keepsTrash ? .trash : .erase
+            },
+            set: { mode in
+                model.config.mirrorsDeletions = mode != .ignore
+                model.config.keepsTrash = mode == .trash
+            })
     }
 
     // MARK: - Wiring
