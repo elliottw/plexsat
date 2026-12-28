@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 public enum MirrorError: Error, CustomStringConvertible {
     case notConfigured(String)
@@ -296,7 +297,14 @@ public struct DatabaseMirror: Sendable {
         progress("restarting Plex on the copied library")
         let wasRunning = !(await plexPIDs()).isEmpty
         if wasRunning {
-            _ = try? await run("/usr/bin/pkill", ["-TERM", "-x", "Plex Media Server"])
+            // Plex on macOS ignores SIGTERM; it has to be asked to quit the
+            // way the Dock would ask.
+            let asked = await MainActor.run { () -> Bool in
+                let apps = NSRunningApplication.runningApplications(
+                    withBundleIdentifier: "com.plexapp.plexmediaserver")
+                return !apps.isEmpty && apps.allSatisfy { $0.terminate() }
+            }
+            if !asked { _ = try? await run("/usr/bin/pkill", ["-TERM", "-x", "Plex Media Server"]) }
             guard await waitForPlex(up: false, seconds: 90) else { throw MirrorError.wouldNotStop }
         }
         let previous = dataDirectory

@@ -416,13 +416,18 @@ final class AppModel {
     func syncEverythingNow() {
         syncFilesNow()
         reconcileNow()
+        // A failed copy is tried again, but not on every pass: each try
+        // snapshots and fetches the whole library.
         if config.mirrorsDatabase,
+           lastMirrorAttempt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true,
            MirrorSchedule.isDue(now: Date(), last: Self.lastMirror, hour: config.databaseMirrorHour) {
             copyLibraryNow()
         }
     }
 
     // MARK: - Library copy
+
+    private var lastMirrorAttempt: Date?
 
     private static var lastMirror: Date? {
         (try? FileManager.default.attributesOfItem(atPath: ConfigStore.mirrorStampURL.path))?[.modificationDate] as? Date
@@ -431,6 +436,7 @@ final class AppModel {
     /// Replace the Plex library here with the canonical server's.
     func copyLibraryNow() {
         guard mirrorTask == nil, let remote = config.remote else { return }
+        lastMirrorAttempt = Date()
         let config = self.config
         mirrorTask = Task { [weak self] in
             defer { self?.mirrorTask = nil }
@@ -521,6 +527,7 @@ final class AppModel {
     static func readable(_ error: Error) -> String {
         if let plex = error as? PlexError { return plex.description }
         if let sync = error as? SyncError { return sync.description }
+        if let mirror = error as? MirrorError { return mirror.description }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain { return "Canonical server unreachable" }
         return ns.localizedDescription
