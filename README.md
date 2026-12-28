@@ -4,6 +4,8 @@ A satellite Plex server for your laptop. The canonical server stays canonical;
 this keeps a local copy of the library and makes sure what you watch here gets
 back there.
 
+**Site and setup guide: <https://elliottw.github.io/plexsat/>**
+
 Two reasons it exists: playing from local disk is faster than streaming, and a
 local copy still works when the internet does not.
 
@@ -59,7 +61,7 @@ half an episode, and the next pass picks up from the partial copy.
 ```sh
 ./tools/build-rsync.sh   # once; slow, and rarely needs redoing
 ./build.sh               # core, CLI probe, tests, and plexsat.app
-./build/plexsat-tests    # 49 checks
+./build/plexsat-tests    # ends with "checks passed"
 ```
 
 `build.sh` calls `swiftc` directly rather than using `swift build` or

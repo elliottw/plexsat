@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>How it works — plexsat</title><meta name="description" content="The design decisions behind plexsat: matching, the journal, deletions, drives, and the library copy.">
+<link rel="stylesheet" href="style.css"></head><body>
+<header class="site"><div class="wrap"><a class="brand" href="./">plex<span>sat</span></a>
+<nav><a href="./">Overview</a><a href="guide.html">Set it up</a><a href="how-it-works.html" aria-current="page">How it works</a><a href="https://github.com/elliottw/plexsat">GitHub</a></nav></div></header>
+<main class="wrap">
+<section class="hero" style="padding-bottom:8px"><h1>How it works</h1>
+<p class="lede">plexsat does things to a media library that are hard to undo, so the reasoning is written down. This page is for deciding whether to trust it.</p></section>
+
+<h2>Matching the same item on two servers</h2>
+<p>Plex numbers every item with a <code>ratingKey</code>, and that number means nothing on another server. plexsat never uses it across servers. Items are paired by Plex's <code>guid</code> where one exists, and by path relative to the library root where it does not. The second rule is what makes home videos and unmatched files work.</p>
+
+<h2>Watch state</h2>
+<ul>
+<li><strong>The most recent view wins.</strong> <code>lastViewedAt</code> is the only clock both servers expose for this. It is coarse, but consistent, and needs no state of plexsat's own to interpret.</li>
+<li><strong>Nothing is lost offline.</strong> Whatever is owed to the canonical server is written to a journal on disk before it is attempted, then sent when the server answers.</li>
+<li><strong>Unwatching is never carried across.</strong> Plex represents "never watched" and "deliberately marked unwatched" the same way. Acting on it would reset state that was merely absent.</li>
+</ul>
+
+<h2>Files</h2>
+<p>Transfers use a copy of rsync inside the app. They land in <code>.plexsat-partial</code> and are moved into place when complete, so Plex never scans half an episode and an interrupted transfer resumes.</p>
+<p>A satellite on a home line may always be behind a server that downloads all day, and plexsat treats that as normal. Each pass fetches up to a budget (20 GB by default), newest first, then looks at the server again. Files and watch state run independently, so a transfer that will take days does not hold up tonight's progress.</p>
+
+<h2>Drives</h2>
+<p>A path says nothing about what is mounted there. When an external drive is detached, <code>/Volumes/name</code> can survive as an ordinary folder on the boot disk, and macOS will mount a different disk at the same path without complaint.</p>
+<p>plexsat records the volume's identity when you choose the folder and refuses to transfer or delete anything unless that volume is the one mounted. It listens for mount events: a transfer is stopped before the drive unmounts, and plugging it back in starts a catch-up.</p>
+
+<h2 id="deletions">Deletions</h2>
+<p>A one-way copy cannot tell "not downloaded yet" from "deleted on purpose". Both look like a file that is on the server and not here. Guess wrong and you either re-download what you threw away or delete what you never had; a detached drive makes every file look deleted.</p>
+<p>plexsat settles it with a <strong>manifest</strong>: a record of every file it has itself seen on both sides at the same size.</p>
+<div class="tablewrap"><table>
+<tr><th>The file is…</th><th>In the manifest</th><th>Not in the manifest</th></tr>
+<tr><td>on the server, missing here</td><td>deleted here → remove from the server</td><td>never arrived → fetch</td></tr>
+<tr><td>here, missing on the server</td><td>deleted there → remove here</td><td>yours alone → never touched</td></tr>
+</table></div>
+<p>With deletions mirrored, each pass applies that table behind four guards, in this order:</p>
+<ol class="steps">
+<li><strong>Right drive.</strong> Checked before reading, after the scan, and before each destructive step.</li>
+<li><strong>Complete listings.</strong> If any folder holding a tracked file cannot be read, the pass stops. A partial listing looks like a deletion.</li>
+<li><strong>Manifest only.</strong> A file is removed only if plexsat saw it on both sides. A half-finished first sync yields no deletions at all.</li>
+<li><strong>Tripwire.</strong> More deletions than the limit are held and shown in the menu for a person to confirm or undo.</li>
+</ol>
+<p>Two cases are deliberately not treated as deletions: a file replaced on the server since you deleted it here (an upgrade is new content, so it is fetched), and a file you changed here after it was synced (it is yours now).</p>
+<p class="muted">Limits: change detection is by size, so a file replaced by another of exactly the same length goes unnoticed.</p>
+
+<h2>Copying the whole library</h2>
+<p>How albums were merged, split or re-matched, and playlists and collections, live only in Plex's database. No field-by-field sync can carry them. So, once a day if you ask it to, plexsat replaces the library on the Mac with the canonical one:</p>
+<ol class="steps">
+<li>It takes a snapshot on the canonical server with Plex's own SQLite while that server keeps running, and fetches it. Later runs send only what changed.</li>
+<li>It rewrites the file paths for your drive, runs an integrity check, and confirms that a sample of the files the library names exist here.</li>
+<li>It brings down the artwork. Nothing here is deleted.</li>
+<li>It sends up anything watched here, quits Plex, swaps the library in, and starts Plex again. The previous library is kept as <code>Databases.plexsat-previous</code>.</li>
+<li>If Plex does not answer, answers as a different server, or has no libraries, the previous library is put back.</li>
+</ol>
+<p>It will not run while something is playing, or when Plex here is older than the canonical server: Plex upgrades an older library on start but cannot open a newer one.</p>
+<div class="note">Plex does not support moving a library between operating systems. This works because a server's identity lives in its preferences, not in the library, but it is the least conventional thing plexsat does.</div>
+
+<h2>What plexsat talks to</h2>
+<p>Your two Plex servers over their own API, and the canonical server over SSH. Nothing else. Tokens live in the macOS Keychain, never in the settings file, and there is no telemetry.</p>
+</main>
+<footer><div class="wrap">plexsat · <a href="https://github.com/elliottw/plexsat">github.com/elliottw/plexsat</a> · Plex is a trademark of Plex, Inc.</div></footer>
+</body></html>

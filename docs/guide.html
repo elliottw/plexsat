@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Set it up — plexsat</title><meta name="description" content="Build, install and configure plexsat, step by step.">
+<link rel="stylesheet" href="style.css"></head><body>
+<header class="site"><div class="wrap"><a class="brand" href="./">plex<span>sat</span></a>
+<nav><a href="./">Overview</a><a href="guide.html" aria-current="page">Set it up</a><a href="how-it-works.html">How it works</a><a href="https://github.com/elliottw/plexsat">GitHub</a></nav></div></header>
+<main class="wrap">
+<section class="hero" style="padding-bottom:8px"><h1>Set it up</h1>
+<p class="lede">About half an hour, most of it waiting for the first build. Start with watch state only; switch on files and the library copy once you trust it.</p></section>
+
+<h2>1. Before you start</h2>
+<ul>
+<li><strong>Plex Media Server on the Mac</strong>, signed in to the same Plex account as the canonical server, with libraries pointing at your local media folder.</li>
+<li><strong>SSH key access</strong> to the canonical server. plexsat never handles an SSH password. Check it from Terminal first: <code>ssh -i ~/.ssh/your_key you@your.server true</code> should return without asking anything.</li>
+<li><strong>The same tree on both sides.</strong> If the server keeps media in <code>/home/you/plex/video/…</code>, the Mac should hold <code>/Volumes/plex/video/…</code>. Only the root differs.</li>
+<li><strong>Xcode command line tools</strong>: <code>xcode-select --install</code>.</li>
+</ul>
+
+<h2>2. Build and install</h2>
+<pre><code>git clone https://github.com/elliottw/plexsat.git
+cd plexsat
+./tools/build-rsync.sh   # once; slow
+./build.sh               # the app, a command line probe, and the tests
+./build/plexsat-tests    # should end with "checks passed"
+./install.sh             # copies to /Applications and starts it at login</code></pre>
+<p>An antenna icon appears in the menu bar. It is filled while something is still waiting to reach the canonical server.</p>
+<div class="note"><strong>About the Keychain prompt.</strong> plexsat keeps your Plex tokens in the macOS Keychain. Without an Apple Developer ID signature, macOS asks for access again after every build. To make the prompt rarer, create a self-signed code signing certificate named <code>plexsat dev</code> in Keychain Access (Certificate Assistant) before building; <code>build.sh</code> uses it if it is there.</div>
+
+<h2>3. Connect the two servers</h2>
+<p>Open <strong>Settings…</strong> from the menu, then the <strong>Servers</strong> tab.</p>
+<ol class="steps">
+<li><strong>This machine</strong>: paste a Plex token and press <strong>Save token</strong>.</li>
+<li><strong>Canonical server</strong>: enter its address, for example <code>https://example.plex.direct:32400</code>, and its token.</li>
+<li><strong>Schedule</strong>: how often to check. Fifteen minutes is a sensible start.</li>
+</ol>
+<p>To find a token, open any item in Plex Web, choose <em>Get Info → View XML</em>, and copy the value after <code>X-Plex-Token=</code> in the address bar. Treat it like a password.</p>
+<p>Press <strong>Sync watch state now</strong> in the menu. The log at <code>~/Library/Logs/plexsat.log</code> should gain a line beginning <code>watch state:</code>. That is plexsat working in its simplest form, and you can stop here.</p>
+
+<h2>4. Let it move the files (optional)</h2>
+<p>In the <strong>Files</strong> tab:</p>
+<ol class="steps">
+<li>Fill in <strong>Host</strong>, <strong>SSH user</strong> and <strong>SSH key</strong>.</li>
+<li>Under <strong>Library folders</strong>, give the root on the canonical server and the root on this machine.</li>
+<li>Check the <strong>Drive</strong> line names the right volume, and press <strong>Pin to current</strong> if it does not.</li>
+<li>Switch on <strong>Let plexsat move the files</strong>.</li>
+</ol>
+<p>Leave this off if something else, such as Syncthing, already moves the files. Two movers on one tree is worse than either alone.</p>
+<div class="tablewrap"><table>
+<tr><th>Setting</th><th>What it does</th></tr>
+<tr><td>Download order</td><td>Which files a pass fetches first. Newest first suits a server that downloads every day.</td></tr>
+<tr><td>Look again after every … GB</td><td>The size of one pass. After each, plexsat re-reads the server so new arrivals jump the queue.</td></tr>
+<tr><td>When a file is deleted</td><td>Whether deletions are mirrored, and whether removed files are erased or kept in <code>.plexsat-trash</code>.</td></tr>
+<tr><td>Ask before removing more than … files</td><td>The tripwire. A larger batch is held and shown in the menu for you to confirm or undo.</td></tr>
+<tr><td>Rescan Plex here after files change</td><td>Tells the local Plex to look for what just arrived.</td></tr>
+</table></div>
+<p>To see what a pass would do without changing anything:</p>
+<pre><code>./build/plexsat-probe files --dry</code></pre>
+
+<h2>5. Make the libraries identical (optional)</h2>
+<p>Back in <strong>Servers</strong>, under <strong>Library</strong>, there are two levels.</p>
+<h3>Field by field</h3>
+<p><strong>Match "date added"</strong> and <strong>Match titles, tags and artwork to the canonical server</strong> copy individual fields down and lock them. Light, safe, and enough for film and television.</p>
+<h3>The whole library</h3>
+<p><strong>Copy the whole library from the canonical server once a day</strong> replaces the Plex library on the Mac with a copy of the canonical one. This is what carries album merges, playlists and collections. Choose the hour with <strong>Not before</strong>, and keep <strong>Bring the artwork too</strong> on unless your connection is very slow; the first artwork download can be many gigabytes.</p>
+<p>Try it without changing anything first:</p>
+<pre><code>./build/plexsat-probe copy-library --dry</code></pre>
+<p>Then press <strong>Copy the library now</strong>. Plex on the Mac restarts, which takes under a minute once everything is fetched.</p>
+<div class="note"><strong>Know before you switch it on.</strong> Edits made in Plex on the Mac are lost at the next copy; the canonical server is the one to edit. Plex on the Mac must be the same version as the canonical server or newer. The canonical server must be Linux. The previous library is kept beside the new one as <code>Databases.plexsat-previous</code>.</div>
+
+<h2>Day to day</h2>
+<div class="tablewrap"><table>
+<tr><th>You want to</th><th>Do this</th></tr>
+<tr><td>See what it is doing</td><td>Click the menu bar icon, or read <code>~/Library/Logs/plexsat.log</code>.</td></tr>
+<tr><td>Unplug the external drive</td><td>Eject it as usual. plexsat stops transfers before the drive unmounts and catches up when it returns.</td></tr>
+<tr><td>Approve held deletions</td><td>The menu lists them when the tripwire trips. Confirm to remove them, or undo to fetch them back.</td></tr>
+<tr><td>Pause file transfers</td><td><strong>Stop file sync</strong> in the menu. Watch state carries on.</td></tr>
+<tr><td>Update plexsat</td><td><code>git pull &amp;&amp; ./build.sh &amp;&amp; ./install.sh</code>, then answer the Keychain prompt.</td></tr>
+</table></div>
+
+<h2>If something is wrong</h2>
+<div class="tablewrap"><table>
+<tr><th>What you see</th><th>Likely cause</th></tr>
+<tr><td>Nothing happens after installing</td><td>The Keychain prompt is waiting behind another window. plexsat does nothing until it is answered.</td></tr>
+<tr><td>"Canonical server unreachable"</td><td>The address or the network. Watch state is queued and sent later; nothing is lost.</td></tr>
+<tr><td>File sync refuses to run</td><td>The library folder is not on the pinned drive. Mount the drive, or pin the current one in Settings.</td></tr>
+<tr><td>"… playing here; library copy put off"</td><td>Something is being watched on the Mac. The copy tries again within the hour.</td></tr>
+<tr><td>"Plex here is older than the canonical server"</td><td>Update Plex on the Mac.</td></tr>
+<tr><td>Deletions are not happening</td><td>They are held by the tripwire, or the file was never seen on both sides. See <a href="how-it-works.html#deletions">how deletions work</a>.</td></tr>
+</table></div>
+</main>
+<footer><div class="wrap">plexsat · <a href="https://github.com/elliottw/plexsat">github.com/elliottw/plexsat</a> · Plex is a trademark of Plex, Inc.</div></footer>
+</body></html>

@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>plexsat — a satellite Plex server for your Mac</title>
+<meta name="description" content="plexsat keeps a local copy of your Plex library on a Mac, in step with the server you treat as the real one. Faster at home, and it still works when the internet does not.">
+<link rel="stylesheet" href="style.css"></head><body>
+<header class="site"><div class="wrap"><a class="brand" href="./">plex<span>sat</span></a>
+<nav><a href="./" aria-current="page">Overview</a><a href="guide.html">Set it up</a><a href="how-it-works.html">How it works</a><a href="https://github.com/elliottw/plexsat">GitHub</a></nav></div></header>
+<main class="wrap">
+<section class="hero">
+<h1>Your Plex server, with a satellite at home.</h1>
+<p class="lede">plexsat is a small menu bar app for macOS. It keeps a second Plex server on your Mac in step with the one you treat as the real one: the files, the library, and what you have watched.</p>
+<a class="btn" href="guide.html">Set it up</a><a class="btn ghost" href="https://github.com/elliottw/plexsat">Source on GitHub</a>
+<div class="diagram"><svg viewBox="0 0 860 250" role="img" aria-label="The canonical server sends files and the library down to the satellite; the satellite sends watch progress and deletions back up.">
+<g font-family="-apple-system,Helvetica,Arial,sans-serif" fill="currentColor">
+<rect x="20" y="40" width="270" height="170" rx="14" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="155" y="80" text-anchor="middle" font-size="20" font-weight="700">Canonical server</text>
+<text x="155" y="108" text-anchor="middle" font-size="14" opacity=".65">Linux, somewhere else</text>
+<text x="155" y="150" text-anchor="middle" font-size="14" opacity=".65">the one you edit</text>
+<text x="155" y="172" text-anchor="middle" font-size="14" opacity=".65">the one that downloads</text>
+<rect x="570" y="40" width="270" height="170" rx="14" fill="none" stroke="currentColor" stroke-opacity=".35"/>
+<text x="705" y="80" text-anchor="middle" font-size="20" font-weight="700">Satellite</text>
+<text x="705" y="108" text-anchor="middle" font-size="14" opacity=".65">your Mac, on your network</text>
+<text x="705" y="150" text-anchor="middle" font-size="14" opacity=".65">plays from local disk</text>
+<text x="705" y="172" text-anchor="middle" font-size="14" opacity=".65">works with the internet down</text>
+<g stroke="#c2620a" stroke-width="2.5" fill="none"><path d="M300 95 H552"/><path d="M542 87 l12 8 -12 8"/><path d="M560 160 H308"/><path d="M318 152 l-12 8 12 8"/></g>
+<text x="430" y="82" text-anchor="middle" font-size="14">files · library · artwork</text>
+<text x="430" y="184" text-anchor="middle" font-size="14">watch progress · deletions</text>
+</g></svg></div>
+</section>
+
+<h2>Why run a satellite</h2>
+<div class="grid">
+<div class="card"><h3>Speed on good days</h3><p>Playing from a disk in the same room beats streaming from a server in another country, especially for music and large video.</p></div>
+<div class="card"><h3>A backup on bad days</h3><p>When the internet is down, the Mac still serves the Apple TV and everything else on your network.</p></div>
+<div class="card"><h3>One library, not two</h3><p>Without something keeping them in step, two Plex servers drift: different order, different artwork, and no idea what you watched on the other.</p></div>
+</div>
+
+<h2>What it does</h2>
+<div class="grid">
+<div class="card"><h3>Carries watch state both ways</h3><p>Progress, watched marks and ratings. Anything owed to the canonical server is written to disk first and sent when it is reachable, so watching offline is a normal case.</p></div>
+<div class="card"><h3>Moves the files itself</h3><p>A bundled rsync fetches newest first, in bounded passes, so tonight's episode arrives before last year's backlog. Half-finished files never appear in Plex.</p></div>
+<div class="card"><h3>Copies the whole library nightly</h3><p>Album merges, playlists, collections, edits and artwork come down as a copy of the canonical database, with the paths rewritten for your drive.</p></div>
+<div class="card"><h3>Mirrors deletions, carefully</h3><p>Delete on either side and it goes from both, behind four guards, with a limit above which it stops and asks.</p></div>
+<div class="card"><h3>Knows which drive is which</h3><p>The library folder is pinned to a volume, not a path. A detached or swapped external drive cannot be mistaken for an empty library.</p></div>
+<div class="card"><h3>Stays out of the way</h3><p>A menu bar icon, a settings window and a log file. No accounts and no service of its own; it talks only to your two Plex servers.</p></div>
+</div>
+
+<h2>What you need</h2>
+<ul>
+<li>An Apple Silicon Mac on macOS 14 or later, with Plex Media Server installed and signed in.</li>
+<li>A canonical Plex server on Linux that you can reach over SSH with a key.</li>
+<li>The same folder tree on both, under whatever root each one uses.</li>
+<li>The Xcode command line tools, because for now you build it yourself.</li>
+</ul>
+<div class="note"><strong>Where it stands.</strong> plexsat was built for one household's setup and is used daily there. There is no signed download yet: you build it from source, and macOS asks for Keychain access after each build. It is offered as it is, without warranty. It is not affiliated with or endorsed by Plex.</div>
+<p><a class="btn" href="guide.html">Read the setup guide</a></p>
+</main>
+<footer><div class="wrap">plexsat · <a href="https://github.com/elliottw/plexsat">github.com/elliottw/plexsat</a> · Plex is a trademark of Plex, Inc.</div></footer>
+</body></html>
